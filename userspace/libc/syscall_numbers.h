@@ -119,7 +119,9 @@
 #define SYS_FCNTL         75   /* sys_fcntl(fd, cmd, arg): file descriptor control */
 #define SYS_IOCTL         76   /* sys_ioctl(fd, request, arg): device control */
 
-#define __SYS_LAST        77   /* one past the highest number */
+#define SYS_GFX_SUBMIT_3D 77 /* sys_gfx_submit_3d(ctx_id, cmd_buf, cmd_size) */
+
+#define __SYS_LAST        78   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000
