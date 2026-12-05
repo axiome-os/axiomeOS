@@ -1,8 +1,9 @@
 # axiomeOS SMP Implementation
 
-> Status: Phase 1 implemented (CPU discovery). Later phases (AP startup,
-> per-CPU infrastructure, synchronization, scheduler integration, memory
-> management / TLB shootdown) are tracked in the phase table below.
+> Status: Phase 1 (CPU discovery) and Phase 2 (Local APIC abstraction)
+> implemented. Later phases (AP startup, per-CPU infrastructure,
+> synchronization, scheduler integration, memory management / TLB
+> shootdown) are tracked in the phase table below.
 
 axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
 describes the Symmetric Multiprocessing (SMP) design and the parts already
@@ -112,12 +113,47 @@ Diagnostics use the `[ SMP ]` prefix, e.g.:
 [ SMP ] BSP CPUID features=0x19
 ```
 
+## Implemented in Phase 2
+
+`kernel/apic.{c,h}` now expose one common APIC abstraction API regardless
+of the underlying APIC mode (xAPIC MMIO or x2APIC MSRs):
+
+```c
+uint32_t apic_get_id(void);
+void apic_send_ipi(uint32_t destination, uint8_t vector);
+void apic_send_init(uint32_t destination);
+void apic_send_startup(uint32_t destination, uint8_t vector);
+void apic_send_eoi(void);
+int  apic_x2apic_mode(void);
+void apic_enable_x2apic(void);
+```
+
+- xAPIC (default): IPI/INIT/Startup are issued through the ICR command
+  registers (0x300/0x310); EOI through offset 0xB0.
+- x2APIC (when the CPU supports it, CPUID.01H:ECX[21]): the local APIC is
+  switched to x2APIC mode via the IA32_APIC_BASE MSR EXTD bit, and the same
+  API uses the x2APIC MSRs (ICR at MSR offset 0x830, EOI at 0x80B, local
+  APIC ID at 0x802).
+
+IPI vector numbers reserved for the SMP IPI subsystem (vectors 0x00-0x1F
+are exceptions, 0x20-0x2F legacy IOAPIC IRQs, 0x30-0x33 xHCI, 0x40-0x43
+virtio-net MSI-X; these are free):
+
+| Constant | Vector | Meaning |
+|-----------|--------|---------|
+| `IPI_VECTOR_RESCHEDULE` | 0x34 | Reschedule IPI (scheduler coordination / task migration) |
+| `IPI_VECTOR_TLB_SHOOTDOWN` | 0x35 | TLB shootdown IPI (page table invalidation) |
+| `IPI_VECTOR_GENERIC` | 0x36 | Generic IPI (future kernel subsystems) |
+
+Handler installation for these vectors happens with the per-CPU
+infrastructure (Phase 4).
+
 ## Phase plan
 
 | Phase | Deliverable |
 |-------|-------------|
 | 1 | CPU discovery (MADT + CPUID), logical CPU registry (done) |
-| 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) |
+| 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) (done) |
 | 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state |
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex audit, locking rules |
