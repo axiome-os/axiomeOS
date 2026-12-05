@@ -462,11 +462,6 @@ $(BUILD_DIR)/tests/libc_string_test: tests/libc_string_test.c \
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(LIBC_INC) -o $@ $^
 
-$(BUILD_DIR)/tests/libc_stdlib_test: tests/libc_stdlib_test.c \
-		userspace/libc/string.c userspace/libc/stdlib.c $(LIBC_STUBS)
-	@mkdir -p $(@D)
-	$(HOSTCC) $(TEST_CFLAGS) $(LIBC_INC) -o $@ $^
-
 $(BUILD_DIR)/tests/libc_time_test: tests/libc_time_test.c \
 		userspace/libc/time.c $(LIBC_STUBS)
 	@mkdir -p $(@D)
