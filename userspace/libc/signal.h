@@ -44,7 +44,10 @@ struct sigframe {
     uint64_t rax, rdi, rsi, rdx, r10, r8, r9, rbx, rbp, r12, r13, r14, r15;
     uint64_t rip, cs, rflags, rsp, ss;
     uint64_t oldmask;
-    uint8_t fpu_area[512];
+    /* 8 bytes of padding so fpu_area starts on a 16-byte boundary
+       (FXSAVE/FXRSTOR require 16-byte alignment). */
+    uint8_t fpu_pad[8];
+    uint8_t fpu_area[512] __attribute__((aligned(16)));
 };
 
 void __sigreturn_trampoline(void);
