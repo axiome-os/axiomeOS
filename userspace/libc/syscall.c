@@ -272,6 +272,19 @@ long fb_mmap(int fd, uint64_t off, void *virt, size_t len)
     return ax_syscall6(SYS_MMAP, (long)fd, (long)off, (long)virt, (long)len, 0, 0);
 }
 
+void *mmap(int fd, uint64_t off, uint64_t virt, size_t len,
+           uint64_t flags, uint64_t prot)
+{
+    return (void *)ax_syscall6(SYS_MMAP, (long)fd, (long)off, (long)virt,
+                               (long)len, (long)flags, (long)prot);
+}
+
+int munmap(uint64_t addr, size_t len)
+{
+    return (int)ax_syscall6(SYS_MUNMAP, (long)addr, (long)len,
+                            0, 0, 0, 0);
+}
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path)
 {

@@ -170,6 +170,12 @@ int sys_authenticate(const char *user, const char *pass);
 /* ---- framebuffer mmap ---- */
 long fb_mmap(int fd, uint64_t off, void *virt, size_t len);
 
+/* mmap with the custom ABI (fd, off, virt, len, flags, prot).
+   fd = -1 selects an anonymous mapping; virt is the target address. */
+void *mmap(int fd, uint64_t off, uint64_t virt, size_t len,
+           uint64_t flags, uint64_t prot);
+int munmap(uint64_t addr, size_t len);
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path);
 long kxtunload(const char *name);
