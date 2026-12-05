@@ -18,6 +18,7 @@ extern int errno;
 #define ECHILD 10
 #define EAGAIN 11
 #define EIO    5
+#define E2BIG  7
 
 /* perror - print error message to stderr */
 void perror(const char *s);
