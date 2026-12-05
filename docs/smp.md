@@ -1,9 +1,9 @@
 # axiomeOS SMP Implementation
 
-> Status: Phase 1 (CPU discovery) and Phase 2 (Local APIC abstraction)
-> implemented. Later phases (AP startup, per-CPU infrastructure,
-> synchronization, scheduler integration, memory management / TLB
-> shootdown) are tracked in the phase table below.
+> Status: Phase 1 (CPU discovery), Phase 2 (Local APIC abstraction)
+> and the AP start orchestration of Phase 3 are implemented. The
+> real-mode -> long-mode handoff of Phase 3 is still pending (see
+> "Implemented in Phase 3" and "Known limitations").
 
 axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
 describes the Symmetric Multiprocessing (SMP) design and the parts already
@@ -148,13 +148,57 @@ virtio-net MSI-X; these are free):
 Handler installation for these vectors happens with the per-CPU
 infrastructure (Phase 4).
 
+## Implemented in Phase 3 (AP start orchestration)
+
+`kernel/ap_start.{c,h}` add the per-AP startup records and handshake:
+
+```c
+enum ap_state { AP_OFFLINE, AP_STARTING, AP_INITIALIZING,
+                  AP_ONLINE, AP_FAILED };
+
+struct ap_startup_data {
+    cpu_id_t logical_id;
+    uint32_t apic_id;
+    enum ap_state state;
+    uint64_t stack_top;
+};
+
+void ap_start_bsp(void);
+void ap_entry(struct ap_startup_data *startup);
+void ap_ap_entry(void);
+```
+
+- `ap_start_bsp()` runs from `kmain()` after the APIC/IOAPIC are up.
+  Single-CPU mode is a no-op (`cpu_count() < 2`).
+- For each non-BSP CPU: the record is set to `AP_STARTING`, an INIT
+  IPI is sent to the CPU's APIC ID, then a startup (SIPI) IPI is sent
+  with vector = trampoline page number. The SIPI start page must be
+  below 1 MiB (the `000VV000h` address form requires it).
+- The trampoline image (`ap_trampoline` / `ap_trampoline_end`,
+  `kernel/arch/x86_64/ap_trampoline.S`) is copied into a fresh
+  physical page below 1 MiB via `pmm_alloc_frames_below(1, 0x100000)`.
+  The PMM no longer reserves the low 1 MiB (frame 0 stays used).
+- Each AP also gets a stack page in low memory; the stack top is
+  recorded in its startup record.
+- The BSP waits (bounded spin budget) for the record to leave
+  `AP_STARTING`; a timeout marks the record `AP_FAILED` without
+  blocking the remaining APs.
+- State transitions use explicit ordering: release store on
+  advance, acquire load when waiting.
+- `ap_entry(struct ap_startup_data *startup)` is the long-mode C
+  entry for an AP: it advances the record through
+  `AP_INITIALIZING` to `AP_ONLINE` and marks the CPU schedulable
+  (`CPU_SCHEDULABLE`). `ap_ap_entry()` finds the current CPU via
+  CPUID leaf 1 (EBX[31:24] = initial APIC ID) and dispatches to the
+  record.
+
 ## Phase plan
 
 | Phase | Deliverable |
 |-------|-------------|
 | 1 | CPU discovery (MADT + CPUID), logical CPU registry (done) |
 | 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) (done) |
-| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state |
+| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration done; handoff pending) |
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex audit, locking rules |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
@@ -171,7 +215,11 @@ infrastructure (Phase 4).
 - Local APIC NMI / Local x2APIC NMI entries are length-validated but not
   used yet.
 - `online` is set from the MADT enabled flag; the AP startup handshake
-  (Phase 3) will drive `CPU_ONLINE` transitions explicitly.
+  (Phase 3) drives the explicit `CPU_*` transitions.
+- The real-mode -> long-mode handoff of the Phase 3 trampoline is not
+  implemented yet: the trampoline stub currently parks, so
+  `ap_entry()` is not called on the APs and the startup handshake
+  times out (bounded) for non-BSP CPUs.
 
 ## Build and test
 
