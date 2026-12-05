@@ -42,6 +42,23 @@ struct stat {
     unsigned int st_ino;
 };
 
+/* struct user_desc, as used by set_thread_area (from <asm/ldt.h>).
+   Layout must match kernel/tls.h. */
+struct user_desc {
+    unsigned int entry_number;
+    unsigned int base_addr;
+    unsigned int limit;
+    unsigned int seg_32bit:1;
+    unsigned int contents:2;
+    unsigned int read_exec_only:1;
+    unsigned int limit_in_pages:1;
+    unsigned int seg_not_present:1;
+    unsigned int useable:1;
+    unsigned int lm:1;
+};
+
+int set_thread_area(struct user_desc *u_info);
+
 int open(const char *path, int flags);
 int close(int fd);
 long write(int fd, const void *buf, size_t len);
