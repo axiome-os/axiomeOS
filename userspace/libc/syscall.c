@@ -285,6 +285,11 @@ int munmap(uint64_t addr, size_t len)
                             0, 0, 0, 0);
 }
 
+void *brk(void *addr)
+{
+    return (void *)ax_syscall6(SYS_BRK, (long)addr, 0, 0, 0, 0, 0);
+}
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path)
 {

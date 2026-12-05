@@ -175,6 +175,7 @@ long fb_mmap(int fd, uint64_t off, void *virt, size_t len);
 void *mmap(int fd, uint64_t off, uint64_t virt, size_t len,
            uint64_t flags, uint64_t prot);
 int munmap(uint64_t addr, size_t len);
+void *brk(void *addr);
 
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path);
