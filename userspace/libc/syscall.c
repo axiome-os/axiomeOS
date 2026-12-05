@@ -42,6 +42,12 @@ int set_thread_area(struct user_desc *u_info)
     return (int)ax_syscall6(SYS_SET_TLS, (long)u_info, 0, 0, 0, 0, 0);
 }
 
+int getrandom(void *buf, size_t len)
+{
+    return (int)ax_syscall6(SYS_GETRANDOM, (long)buf, (long)len,
+                            0, 0, 0, 0);
+}
+
 long write(int fd, const void *buf, size_t len)
 {
     return ax_syscall6(SYS_WRITE, (long)fd, (long)buf, (long)len, 0, 0, 0);

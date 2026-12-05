@@ -59,6 +59,8 @@ struct user_desc {
 
 int set_thread_area(struct user_desc *u_info);
 
+int getrandom(void *buf, size_t len);
+
 int open(const char *path, int flags);
 int close(int fd);
 long write(int fd, const void *buf, size_t len);
