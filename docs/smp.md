@@ -1,0 +1,157 @@
+# axiomeOS SMP Implementation
+
+> Status: Phase 1 implemented (CPU discovery). Later phases (AP startup,
+> per-CPU infrastructure, synchronization, scheduler integration, memory
+> management / TLB shootdown) are tracked in the phase table below.
+
+axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
+describes the Symmetric Multiprocessing (SMP) design and the parts already
+implemented.
+
+## Goals and constraints
+
+- Enable the kernel to discover, enumerate, and manage multiple logical
+  processors; run kernel and user workloads concurrently on them.
+- Do not hardcode the processor count; do not use APIC IDs as array indexes.
+- Single-CPU mode must remain fully functional (no MADT/CPUID ⇒ synthetic
+  BSP with logical ID 0).
+- Do not duplicate existing kernel subsystems (GDT/IDT, APIC timer, memory
+  manager, scheduler, context switching). Integrate with them.
+- All synchronization and per-CPU data must follow the kernel conventions
+  (snake_case, `g_`/`s_` globals, 4-space indent, K&R braces, 100-column
+  lines, C11, no host allocation in kernel code).
+
+## Implemented in Phase 1
+
+### CPU discovery (MADT)
+
+`kernel/acpi.{c,h}` now parse the correct MADT interrupt-controller entry
+types (ACPI 6.x Table 5.21) instead of the previous incorrect set:
+
+| Type | Value | Meaning |
+|------|-------|---------|
+| Processor Local APIC | 0x00 | one logical processor (uid, apic_id, flags) |
+| I/O APIC | 0x01 | unchanged |
+| Interrupt Source Override | 0x02 | remap legacy ISA IRQ -> GSI |
+| Non-maskable Interrupt Source | 0x03 | skipped |
+| Local APIC NMI | 0x04 | parsed (length checked), not yet used |
+| Local APIC Address Override | 0x05 | stored, accessor `acpi_lapic_addr_override()` |
+| I/O SAPIC | 0x06 | skipped |
+| Local SAPIC | 0x07 | skipped |
+| Platform Interrupt Sources | 0x08 | skipped |
+| Processor Local x2APIC | 0x09 | x2APIC ID, matched to the CPU by UID |
+| Local x2APIC NMI | 0x0A | parsed (length checked), not yet used |
+
+Unknown types are skipped using their declared length. Individual entry
+lengths are validated against the expected structure size. MADT table
+checksum/signature validation is unchanged.
+
+Collected entries are exposed via:
+
+```c
+int  acpi_cpu_count(void);
+int  acpi_cpu_get(int idx, struct acpi_cpu_entry *out);
+```
+
+`struct acpi_cpu_entry` carries `uid` (ACPI processor UID; never assumed to
+equal the APIC ID), `apic_id`, `flags` (bit 0 = enabled), `x2apic_id`, and
+`x2apic`.
+
+Interrupt Source Override entries also populate the legacy IRQ -> GSI table
+(used by `acpi_iso_lookup()`).
+
+### Logical CPU registry
+
+`kernel/cpu.{c,h}` builds the logical CPU inventory:
+
+```c
+typedef uint32_t cpu_id_t;
+
+enum cpu_state {
+    CPU_DISCOVERED, CPU_STARTING, CPU_INITIALIZING,
+    CPU_ONLINE, CPU_STOPPING, CPU_OFFLINE, CPU_FAILED
+};
+
+struct cpu_info {
+    cpu_id_t logical_id;   /* contiguous, BSP == 0 */
+    uint32_t apic_id;      /* hardware APIC ID (0xFF if none) */
+    bool is_bsp;
+    bool enabled;         /* from MADT flags (bit 0) */
+    bool online;
+    uint32_t features;   /* CPUID feature bits (BSP only in Phase 1) */
+    uint32_t x2apic_id;
+    bool x2apic;
+    enum cpu_state state;
+};
+```
+
+API: `cpu_init()`, `cpu_count()`, `cpu_get(logical_id)`,
+`cpu_by_apic_id(apic_id)`, `cpu_first()`.
+
+`cpu_init()` is called from `kmain()` right after `acpi_init()`. With no
+MADT CPUs it synthesizes a single BSP (single-CPU mode preserved).
+
+### CPUID feature discovery
+
+On the BSP only (other CPUs run their own CPUID during AP startup). Collected
+bits (stored in `struct cpu_info.features`):
+
+- `CPUF_APIC` — CPUID.01H:EDX[9]
+- `CPUF_X2APIC` — CPUID.01H:ECX[21]
+- `CPUF_XSAVE` — CPUID.01H:ECX[26]
+- `CPUF_SSE` — CPUID.01H:EDX[25]
+- `CPUF_FPU` — CPUID.01H:EDX[0]
+
+Diagnostics use the `[ SMP ]` prefix, e.g.:
+
+```
+[ SMP ] ACPI MADT discovered 2 logical processors
+[ SMP ] CPU 0 (apic_id=0) online=1
+[ SMP ] CPU 1 (apic_id=1) online=1
+[ SMP ] 2/2 processors online
+[ SMP ] BSP CPUID features=0x19
+```
+
+## Phase plan
+
+| Phase | Deliverable |
+|-------|-------------|
+| 1 | CPU discovery (MADT + CPUID), logical CPU registry (done) |
+| 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) |
+| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state |
+| 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting |
+| 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex audit, locking rules |
+| 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
+| 7 | Memory management: allocator synchronization, address-space model, TLB shootdown protocol (ack before reclaim) |
+| 8 | Advanced: topology structures, hotplug, NUMA, performance |
+
+## Known limitations (Phase 1)
+
+- CPU registry and MADT CPU entry storage are static arrays bounded at 64
+  entries (`ACPI_CPU_MAX` / `CPU_MAX`); a dynamic registry is planned for a
+  later phase.
+- Only the BSP CPUID features are collected; per-CPU CPUID queries happen
+  during AP startup (Phase 3).
+- Local APIC NMI / Local x2APIC NMI entries are length-validated but not
+  used yet.
+- `online` is set from the MADT enabled flag; the AP startup handshake
+  (Phase 3) will drive `CPU_ONLINE` transitions explicitly.
+
+## Build and test
+
+Build with the system cross toolchain (no Nix required):
+
+```
+make          # kernel, bootloader, userspace, iso, disk
+```
+
+Boot in QEMU with N CPUs (serial output is the signal):
+
+```
+qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/axiome.iso \
+    -m 512M -serial stdio -display none -smp 2
+```
+
+The MADT in QEMU exposes the logical processors; verify the `[ SMP ]`
+lines report the expected count and that a 1-CPU run still boots (synthetic
+BSP).
