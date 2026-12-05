@@ -121,7 +121,15 @@
 
 #define SYS_GFX_SUBMIT_3D 77 /* sys_gfx_submit_3d(ctx_id, cmd_buf, cmd_size) */
 
-#define __SYS_LAST        78   /* one past the highest number */
+/* ---- memory management ---- */
+#define SYS_MUNMAP       78   /* munmap(addr, len)                     */
+#define SYS_BRK         79    /* brk(new_end)                          */
+
+/* ---- system services ---- */
+#define SYS_GETRANDOM   80   /* getrandom(buf, len)                  */
+#define SYS_SET_TLS     81   /* set_thread_area(...)                */
+
+#define __SYS_LAST        82   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

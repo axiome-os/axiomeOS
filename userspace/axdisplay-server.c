@@ -901,7 +901,7 @@ int main(int argc, char **argv)
             return 1;
         }
         void *map_hint = (void *)0x200000000000ULL;
-        long mr = syscall(SYS_MMAP, (long)drm_fd,
+        long mr = ax_syscall6(SYS_MMAP, (long)drm_fd,
                           (long)mm.offset,
                           (long)map_hint, (long)mm.size, 0, 0);
         if (mr != 0)

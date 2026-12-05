@@ -10,7 +10,7 @@ static int read_line(char *buf, int max)
     for (;;)
     {
         int c = getchar();
-        if (c < 0) { syscall(SYS_YIELD, 0, 0, 0, 0, 0, 0); continue; }
+        if (c < 0) { ax_syscall6(SYS_YIELD, 0, 0, 0, 0, 0, 0); continue; }
         if (c == '\n' || c == '\r') break;
         if (i < max - 1) buf[i++] = (char)c;
     }

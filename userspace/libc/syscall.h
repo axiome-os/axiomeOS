@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-long syscall(long n, long a1, long a2, long a3, long a4, long a5, long a6);
+long ax_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6);
 
 /*
  * Syscall numbers come from the single source of truth shared with the kernel

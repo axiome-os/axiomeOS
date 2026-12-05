@@ -255,14 +255,14 @@ long strtol(const char *nptr, char **endptr, int base)
 
 void abort(void)
 {
-    syscall(SYS_EXIT, 134, 0, 0, 0, 0, 0);
+    ax_syscall6(SYS_EXIT, 134, 0, 0, 0, 0, 0);
     for (;;)
         __asm__ volatile ("hlt");
 }
 
 void exit(int status)
 {
-    syscall(SYS_EXIT, status, 0, 0, 0, 0, 0);
+    ax_syscall6(SYS_EXIT, status, 0, 0, 0, 0, 0);
     for (;;)
         __asm__ volatile ("hlt");
 }

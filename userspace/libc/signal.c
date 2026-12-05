@@ -21,16 +21,16 @@ int sigaction(int signo, const struct sigaction *act, struct sigaction *oldact)
         local.sa_flags |= SA_RESTORER;
         p = &local;
     }
-    return (int)syscall(SYS_SIGACTION, (long)signo, (long)p,
+    return (int)ax_syscall6(SYS_SIGACTION, (long)signo, (long)p,
                         (long)oldact, 0, 0, 0);
 }
 
 int kill(int pid, int sig)
 {
-    return (int)syscall(SYS_KILL, (long)pid, (long)sig, 0, 0, 0, 0);
+    return (int)ax_syscall6(SYS_KILL, (long)pid, (long)sig, 0, 0, 0, 0);
 }
 
 void sigreturn(void)
 {
-    syscall(SYS_SIGRETURN, 0, 0, 0, 0, 0, 0);
+    ax_syscall6(SYS_SIGRETURN, 0, 0, 0, 0, 0, 0);
 }

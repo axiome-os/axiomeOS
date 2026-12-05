@@ -7,7 +7,7 @@ static struct tm _tm_buf;
 
 time_t time(time_t *tloc)
 {
-    long t = syscall(SYS_TIME, (long)tloc, 0, 0, 0, 0, 0);
+    long t = ax_syscall6(SYS_TIME, (long)tloc, 0, 0, 0, 0, 0);
     if (tloc)
         *tloc = (time_t)t;
     return (time_t)t;
@@ -16,7 +16,7 @@ time_t time(time_t *tloc)
 int gettimeofday(struct timeval *tv, void *tz)
 {
     (void)tz;
-    return (int)syscall(SYS_GETTIMEOFDAY, (long)tv, 0, 0, 0, 0, 0);
+    return (int)ax_syscall6(SYS_GETTIMEOFDAY, (long)tv, 0, 0, 0, 0, 0);
 }
 
 /* Basic implementation - assumes UNIX epoch */
@@ -143,7 +143,7 @@ unsigned int sleep(unsigned int seconds)
     struct timespec req;
     req.tv_sec  = (long)seconds;
     req.tv_nsec = 0;
-    syscall(SYS_NANOSLEEP, (long)&req, 0, 0, 0, 0, 0);
+    ax_syscall6(SYS_NANOSLEEP, (long)&req, 0, 0, 0, 0, 0);
     return 0;
 }
 
@@ -152,7 +152,7 @@ int usleep(unsigned int usec)
     struct timespec req;
     req.tv_sec  = (long)(usec / 1000000);
     req.tv_nsec = (long)((usec % 1000000) * 1000);
-    return (int)syscall(SYS_NANOSLEEP, (long)&req, 0, 0, 0, 0, 0);
+    return (int)ax_syscall6(SYS_NANOSLEEP, (long)&req, 0, 0, 0, 0, 0);
 }
 
 int nanosleep(const struct timespec *req, struct timespec *rem)
@@ -162,5 +162,5 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
         errno = EFAULT;
         return -1;
     }
-    return (int)syscall(SYS_NANOSLEEP, (long)req, (long)rem, 0, 0, 0, 0);
+    return (int)ax_syscall6(SYS_NANOSLEEP, (long)req, (long)rem, 0, 0, 0, 0);
 }
