@@ -943,6 +943,7 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
     g_surf_id = win->surf_id;
     g_surf = win->surf;
     g_fb = win->fb; /* use axmui's framebuffer for direct drawing */
+    g_shmid = win->shmid;
 
     /* Size the terminal grid to the surface body. Text is drawn at (8,28),
        so leave an 8px margin on the right and at the bottom. */

@@ -168,11 +168,12 @@ static long g_spawn_pending_since = 0;
 
 /* ---- helper: send an axw event to all clients (server broadcasts) ---- */
 
-static void axw_send_event(uint32_t sender_id, uint16_t opcode,
+/* Returns 0 on success, -1 if the frame could not be delivered. */
+static int axw_send_event(uint32_t sender_id, uint16_t opcode,
                            const uint32_t *args, int nargs)
 {
     if (axw_fd < 0 || nargs < 0 || nargs > AXW_MAX_ARGS)
-        return;
+        return -1;
     uint8_t buf[8 + AXW_MAX_ARGS * 4];
     struct axw_msg_hdr *hdr = (struct axw_msg_hdr *)buf;
     hdr->sender_id = sender_id;
@@ -180,7 +181,9 @@ static void axw_send_event(uint32_t sender_id, uint16_t opcode,
     hdr->size = (uint16_t)(8u + (uint32_t)nargs * 4u);
     if (nargs > 0)
         __builtin_memcpy(buf + 8, args, (size_t)nargs * 4u);
-    write(axw_fd, buf, hdr->size);
+    if (write(axw_fd, buf, hdr->size) != (long)hdr->size)
+        return -1;
+    return 0;
 }
 
 static void send_output_events(void)
