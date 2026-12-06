@@ -284,6 +284,17 @@ void mutex_unlock_irq(mutex_t *m, unsigned long flags);
 - IRQ-safe critical sections save/restore the interrupt state
   through the HAL (x86: pushfq/cli + popfq; ARM64: DAIF).
 
+## Implemented in Phase 7 (Memory management)
+
+- `apic_send_tlb_shootdown()` (kernel/apic.c) sends the TLB
+  shootdown IPI (vector `IPI_VECTOR_TLB_SHOOTDOWN` = 0x35) to
+  every non-BSP CPU using the reserved IPI vector.
+- The slab allocator (`kmalloc`/`kfree`) protects its free lists
+  with a spinlock (`s_slab_lock`).
+- The address-space model (vmm) already provides mapping/unmapping
+  and virt/phys translation APIs; the "ack before reclaim"
+  discipline for unmaps driven by the allocator is not yet wired.
+
 ## Phase plan
 
 | Phase | Deliverable |
@@ -294,7 +305,7 @@ void mutex_unlock_irq(mutex_t *m, unsigned long flags);
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting (done) |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex, locking rules (done) |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
-| 7 | Memory management: allocator synchronization, address-space model, TLB shootdown protocol (ack before reclaim) |
+| 7 | Memory management: allocator synchronization (slab free lists), TLB shootdown IPI send, address-space model status (TLB shootdown ack protocol and address-space model still pending) |
 | 8 | Advanced: topology structures, hotplug, NUMA, performance |
 
 ## Known limitations (Phase 1)
@@ -321,6 +332,12 @@ void mutex_unlock_irq(mutex_t *m, unsigned long flags);
 - The GS base is installed for the current CPU only (logical 0
   for now); each AP must call `cpu_gs_set(apic_id)` when it
   comes online.
+- Phase 7 is in progress: `apic_send_tlb_shootdown()` sends the
+  reserved vector 0x35 (TLB shootdown) IPI to all non-BSP CPUs,
+  and the slab allocator's free lists are protected by a spinlock.
+  The full shootdown protocol (collect affected CPUs, wait for
+  acknowledgment, then unmap/reclaim) and the address-space model
+  status are documented under "Implemented in Phase 7".
 
 ## Build and test
 
