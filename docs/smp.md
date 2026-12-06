@@ -3,12 +3,14 @@
 > Status: Phase 1 (CPU discovery), Phase 2 (Local APIC abstraction),
 > Phase 3 (AP start orchestration + trampoline handoff),
 > Phase 4 (per-CPU infrastructure: `cpu_local`, GS-based CPU
-> access, per-CPU interrupt state) and Phase 5 (Synchronization:
-> spinlocks with IRQ-safe variants, mutex, locking rules) are
+> access, per-CPU interrupt state), Phase 5 (Synchronization:
+> spinlocks with IRQ-safe variants, mutex, locking rules) and
+> Phase 8 (topology structures: NUMA node table) are
 > implemented (see "Implemented in Phase 3",
-> "Implemented in Phase 4" and "Implemented in Phase 5" and
-> "Known limitations"). The local APIC is switched to x2APIC
-> mode when the CPU supports it (see "Implemented in Phase 2").
+> "Implemented in Phase 4", "Implemented in Phase 5" and
+> "Implemented in Phase 8" and "Known limitations"). The local
+> APIC is switched to x2APIC mode when the CPU supports it
+> (see "Implemented in Phase 2").
 
 axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
 describes the Symmetric Multiprocessing (SMP) design and the parts already
@@ -295,6 +297,28 @@ void mutex_unlock_irq(mutex_t *m, unsigned long flags);
   and virt/phys translation APIs; the "ack before reclaim"
   discipline for unmaps driven by the allocator is not yet wired.
 
+## Implemented in Phase 8 (Topology structures)
+
+`kernel/cpu.{c,h}` add lightweight NUMA topology structures:
+
+```c
+#define CPU_NUMA_MAX 8
+
+struct numa_node {
+    uint32_t first_cpu;
+    uint32_t cpu_count;
+};
+
+uint32_t numa_node_count(void);
+const struct numa_node *numa_node_get(uint32_t node);
+uint32_t numa_node_of(uint32_t logical_id);
+```
+
+- Each `struct cpu_info` carries a `numa_node` index.
+- The topology table is built from the CPU registry; for now all
+  discovered CPUs share node 0 because no NUMA information is
+  available from the MADT.
+
 ## Phase plan
 
 | Phase | Deliverable |
@@ -306,7 +330,7 @@ void mutex_unlock_irq(mutex_t *m, unsigned long flags);
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex, locking rules (done) |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
 | 7 | Memory management: allocator synchronization (slab free lists), TLB shootdown IPI send, address-space model status (TLB shootdown ack protocol and address-space model still pending) |
-| 8 | Advanced: topology structures, hotplug, NUMA, performance |
+| 8 | Advanced: topology structures, hotplug, NUMA, performance (topology structures done; hotplug, NUMA detail, performance pending) |
 
 ## Known limitations (Phase 1)
 
