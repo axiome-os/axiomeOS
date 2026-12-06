@@ -216,10 +216,14 @@ void ap_ap_entry(void);
   on a temporary low stack, and calls `ap_ap_entry()`.
   `ap_ap_entry()` switches `rsp` to the per-AP stack recorded in
   the startup record before dispatching to `ap_entry()`.
-- Per-AP long-mode initialization beyond the handoff (per-AP GDT,
-  IDT, TSS, GS base, APIC setup, C runtime boot) is still later
-  phase work; for now `ap_entry()` only advances the state machine
-  and marks the CPU schedulable.
+- `ap_entry()` now performs the per-AP long-mode initialization
+  that is possible immediately after the handoff: it re-installs
+  the kernel GDT and IDT in long mode (mirroring the boot.S
+  handoff tail, via `gdt_ptr_64`/`idt_ptr`), sets the GS base
+  for the AP's logical CPU (`cpu_gs_set()`), and initializes the
+  AP's local APIC (`apic_init()` + `apic_timer_start(0)`).
+  Per-AP TSS setup and the C runtime boot are still later
+  phase work.
 
 ## Implemented in Phase 4 (per-CPU infrastructure)
 
@@ -356,7 +360,7 @@ uint32_t numa_node_of(uint32_t logical_id);
 |-------|-------------|
 | 1 | CPU discovery (MADT + CPUID), logical CPU registry (done) |
 | 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) (done) |
-| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration and handoff done; per-AP init pending) |
+| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT done; TSS/stack/C runtime pending), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration and handoff done; per-AP init partially done) |
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting (done) |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex, locking rules (done) |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (done) |
