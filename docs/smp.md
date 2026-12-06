@@ -1,9 +1,10 @@
 # axiomeOS SMP Implementation
 
 > Status: Phase 1 (CPU discovery), Phase 2 (Local APIC abstraction)
-> and the AP start orchestration of Phase 3 are implemented. The
-> real-mode -> long-mode handoff of Phase 3 is still pending (see
-> "Implemented in Phase 3" and "Known limitations").
+> and the AP start orchestration of Phase 3 are implemented,
+> including the real-mode -> long-mode handoff of the Phase 3
+> trampoline (see "Implemented in Phase 3" and
+> "Known limitations").
 
 axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
 describes the Symmetric Multiprocessing (SMP) design and the parts already
@@ -191,6 +192,23 @@ void ap_ap_entry(void);
   (`CPU_SCHEDULABLE`). `ap_ap_entry()` finds the current CPU via
   CPUID leaf 1 (EBX[31:24] = initial APIC ID) and dispatches to the
   record.
+- The real-mode -> long-mode handoff is implemented in
+  `kernel/arch/x86_64/ap_trampoline.S`. The stub (running on the
+  AP in real mode at the trampoline page) loads the kernel GDT
+  copy (copied to 0x5000 by `ap_install_low_gdt()` in
+  `kernel/ap_start.c`), installs the kernel page tables on the AP
+  (CR3 = physical PML4 base, CR4.PAE, EFER.LME, CR0.PG|PE), and
+  then performs the same mode handoff as `boot.S`: push selector
+  0x18 (kernel GDT entry 3), push the full 64-bit long-mode
+  continuation address (`ap_long_cont`), `lretq`. The
+  `.code64` continuation reloads the data segments, runs the call
+  on a temporary low stack, and calls `ap_ap_entry()`.
+  `ap_ap_entry()` switches `rsp` to the per-AP stack recorded in
+  the startup record before dispatching to `ap_entry()`.
+- Per-AP long-mode initialization beyond the handoff (per-AP GDT,
+  IDT, TSS, GS base, APIC setup, C runtime boot) is still later
+  phase work; for now `ap_entry()` only advances the state machine
+  and marks the CPU schedulable.
 
 ## Phase plan
 
@@ -198,7 +216,7 @@ void ap_ap_entry(void);
 |-------|-------------|
 | 1 | CPU discovery (MADT + CPUID), logical CPU registry (done) |
 | 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) (done) |
-| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration done; handoff pending) |
+| 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration and handoff done; per-AP init pending) |
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex audit, locking rules |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
@@ -216,10 +234,12 @@ void ap_ap_entry(void);
   used yet.
 - `online` is set from the MADT enabled flag; the AP startup handshake
   (Phase 3) drives the explicit `CPU_*` transitions.
-- The real-mode -> long-mode handoff of the Phase 3 trampoline is not
-  implemented yet: the trampoline stub currently parks, so
-  `ap_entry()` is not called on the APs and the startup handshake
-  times out (bounded) for non-BSP CPUs.
+- The Phase 3 trampoline handoff is in place (see "Implemented in
+  Phase 3"), but the per-AP long-mode initialization (per-AP
+  GDT/IDT/TSS, GS base, APIC programming) is still pending, so
+  only the handoff and the `ap_entry()` dispatch are wired up;
+  full AP bring-up (scheduler eligibility, per-CPU interrupts)
+  follows in later phases.
 
 ## Build and test
 
