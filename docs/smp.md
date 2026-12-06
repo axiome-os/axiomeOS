@@ -1,9 +1,10 @@
 # axiomeOS SMP Implementation
 
-> Status: Phase 1 (CPU discovery), Phase 2 (Local APIC abstraction)
-> and the AP start orchestration of Phase 3 are implemented,
-> including the real-mode -> long-mode handoff of the Phase 3
-> trampoline (see "Implemented in Phase 3" and
+> Status: Phase 1 (CPU discovery), Phase 2 (Local APIC abstraction),
+> Phase 3 (AP start orchestration + trampoline handoff) and
+> Phase 4 (per-CPU infrastructure: `cpu_local`, GS-based CPU
+> access, per-CPU interrupt state) are implemented (see
+> "Implemented in Phase 3" and "Implemented in Phase 4" and
 > "Known limitations"). The local APIC is switched to x2APIC
 > mode when the CPU supports it (see "Implemented in Phase 2").
 
@@ -214,6 +215,42 @@ void ap_ap_entry(void);
   phase work; for now `ap_entry()` only advances the state machine
   and marks the CPU schedulable.
 
+## Implemented in Phase 4 (per-CPU infrastructure)
+
+`kernel/cpu.{c,h}` add the current-CPU access and per-CPU
+interrupt state:
+
+```c
+struct cpu_info {
+    /* per-CPU interrupt state (Phase 4) */
+    uint32_t irq_enabled;   /* bit 0: IF set */
+    uint32_t irq_pending;   /* count of pending (asserted) interrupts */
+    uint32_t irq_nesting;   /* IRQ nesting depth on this CPU */
+};
+
+struct cpu_info *cpu_local(void);
+void cpu_gs_install(void);
+void cpu_gs_set(uint32_t logical_id);
+bool cpu_irq_enable(struct cpu_info *ci);
+bool cpu_irq_disable(struct cpu_info *ci);
+uint32_t cpu_irq_get_enabled(const struct cpu_info *ci);
+void cpu_irq_set_pending(struct cpu_info *ci, uint32_t count);
+uint32_t cpu_irq_get_pending(const struct cpu_info *ci);
+void cpu_irq_nest_enter(struct cpu_info *ci);
+void cpu_irq_nest_leave(struct cpu_info *ci);
+uint32_t cpu_irq_nesting(const struct cpu_info *ci);
+```
+
+- `cpu_gs_install()` / `cpu_gs_set(id)` set the IA32_GS_BASE MSR
+  (index 0xE9) to the slot address of logical CPU `id`, so the GS
+  base resolves to that CPU's registry record; the current CPU
+  (logical 0 for now) is recorded in `g_current_cpu`.
+- `cpu_local()` returns the current CPU's `struct cpu_info *`
+  (the record selected by the installed GS base); passing NULL
+  to the `cpu_irq_*` accessors targets the current CPU.
+- The IRQ accessors get/set the per-CPU interrupt state (IF on
+  `irq_enabled` bit 0, pending count, nesting depth).
+
 ## Phase plan
 
 | Phase | Deliverable |
@@ -221,7 +258,7 @@ void ap_ap_entry(void);
 | 1 | CPU discovery (MADT + CPUID), logical CPU registry (done) |
 | 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) (done) |
 | 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration and handoff done; per-AP init pending) |
-| 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting |
+| 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting (done) |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex audit, locking rules |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
 | 7 | Memory management: allocator synchronization, address-space model, TLB shootdown protocol (ack before reclaim) |
@@ -248,6 +285,9 @@ void ap_ap_entry(void);
   exposes x2APIC (e.g., `-cpu max`); the default QEMU CPU model
   does not, so the IPI delivery to the secondary CPUs does not
   work without it (see "Build and test").
+- The GS base is installed for the current CPU only (logical 0
+  for now); each AP must call `cpu_gs_set(apic_id)` when it
+  comes online.
 
 ## Build and test
 
