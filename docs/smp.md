@@ -4,7 +4,8 @@
 > and the AP start orchestration of Phase 3 are implemented,
 > including the real-mode -> long-mode handoff of the Phase 3
 > trampoline (see "Implemented in Phase 3" and
-> "Known limitations").
+> "Known limitations"). The local APIC is switched to x2APIC
+> mode when the CPU supports it (see "Implemented in Phase 2").
 
 axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
 describes the Symmetric Multiprocessing (SMP) design and the parts already
@@ -134,7 +135,10 @@ void apic_enable_x2apic(void);
 - x2APIC (when the CPU supports it, CPUID.01H:ECX[21]): the local APIC is
   switched to x2APIC mode via the IA32_APIC_BASE MSR EXTD bit, and the same
   API uses the x2APIC MSRs (ICR at MSR offset 0x830, EOI at 0x80B, local
-  APIC ID at 0x802).
+  APIC ID at 0x802). `apic_init()` now calls `apic_enable_x2apic()`
+  when the CPU supports x2APIC, so IPI commands are dispatched through the
+  x2APIC ICR (destination ID in bits 32-63) instead of the xAPIC ICR
+  destination field.
 
 IPI vector numbers reserved for the SMP IPI subsystem (vectors 0x00-0x1F
 are exceptions, 0x20-0x2F legacy IOAPIC IRQs, 0x30-0x33 xHCI, 0x40-0x43
@@ -240,6 +244,10 @@ void ap_ap_entry(void);
   only the handoff and the `ap_entry()` dispatch are wired up;
   full AP bring-up (scheduler eligibility, per-CPU interrupts)
   follows in later phases.
+- Verifying the multi-CPU handshake in QEMU requires a CPU that
+  exposes x2APIC (e.g., `-cpu max`); the default QEMU CPU model
+  does not, so the IPI delivery to the secondary CPUs does not
+  work without it (see "Build and test").
 
 ## Build and test
 
@@ -253,8 +261,15 @@ Boot in QEMU with N CPUs (serial output is the signal):
 
 ```
 qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/axiome.iso \
-    -m 512M -serial stdio -display none -smp 2
+    -m 512M -serial stdio -display none -smp 2 -cpu max
 ```
+
+The `-cpu max` (or another x2APIC-capable CPU) is required for the
+SMP startup handshake: the default QEMU CPU model does not expose
+x2APIC, and the kernel switches the local APIC to x2APIC mode when
+supported. Without it the IPI delivery to the secondary CPUs does
+not work (the IPI command is then sent in xAPIC mode, which this
+QEMU setup does not deliver to the target APIC).
 
 The MADT in QEMU exposes the logical processors; verify the `[ SMP ]`
 lines report the expected count and that a 1-CPU run still boots (synthetic
