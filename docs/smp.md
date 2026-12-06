@@ -4,13 +4,15 @@
 > Phase 3 (AP start orchestration + trampoline handoff),
 > Phase 4 (per-CPU infrastructure: `cpu_local`, GS-based CPU
 > access, per-CPU interrupt state), Phase 5 (Synchronization:
-> spinlocks with IRQ-safe variants, mutex, locking rules) and
-> Phase 8 (topology structures: NUMA node table) are
-> implemented (see "Implemented in Phase 3",
-> "Implemented in Phase 4", "Implemented in Phase 5" and
-> "Implemented in Phase 8" and "Known limitations"). The local
-> APIC is switched to x2APIC mode when the CPU supports it
-> (see "Implemented in Phase 2").
+> spinlocks with IRQ-safe variants, mutex, locking rules),
+> Phase 6 (per-CPU runqueues, per-CPU idle threads, affinity,
+> task migration, work stealing) and Phase 8 (topology
+> structures: NUMA node table) are implemented (see
+> "Implemented in Phase 3", "Implemented in Phase 4",
+> "Implemented in Phase 5", "Implemented in Phase 6",
+> "Implemented in Phase 8" and "Known limitations"). The
+> local APIC is switched to x2APIC mode when the CPU
+> supports it (see "Implemented in Phase 2").
 
 axiomeOS is a freestanding x86_64 kernel (UEFI boot, long mode). This document
 describes the Symmetric Multiprocessing (SMP) design and the parts already
@@ -286,6 +288,35 @@ void mutex_unlock_irq(mutex_t *m, unsigned long flags);
 - IRQ-safe critical sections save/restore the interrupt state
   through the HAL (x86: pushfq/cli + popfq; ARM64: DAIF).
 
+## Implemented in Phase 6 (Scheduler integration)
+
+`kernel/sched.{c,h}` now run threads on per-CPU runqueues instead
+of one global ready list:
+
+```c
+struct cpu_runqueue {
+    struct thread *head;
+    struct thread *tail;
+};
+
+int  sched_set_affinity(struct thread *t, cpu_id_t cpu);
+cpu_id_t sched_get_affinity(struct thread *t);
+struct thread *sched_steal_work(void);
+```
+
+- Each `struct thread` carries the owning logical CPU
+  (`t->cpu`); spawned threads inherit the current CPU.
+- A runqueue holds the READY threads of one logical CPU
+  (intrusive list through `t->next`/`t->prev`).
+- One idle thread per online logical CPU is created in
+  `sched_init()`; dispatch falls back to the idle thread of
+  the current CPU.
+- `sched_set_affinity(t, cpu)` moves a READY thread between
+  per-CPU runqueues and notifies the target CPU with the
+  reschedule IPI (task migration, vector 0x34).
+- `sched_steal_work()` steals the head of another CPU's
+  runqueue into the current thread's CPU runqueue.
+
 ## Implemented in Phase 7 (Memory management)
 
 - `apic_send_tlb_shootdown()` (kernel/apic.c) sends the TLB
@@ -328,7 +359,7 @@ uint32_t numa_node_of(uint32_t logical_id);
 | 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration and handoff done; per-AP init pending) |
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting (done) |
 | 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex, locking rules (done) |
-| 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
+| 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (done) |
 | 7 | Memory management: allocator synchronization (slab free lists), TLB shootdown IPI send, address-space model status (TLB shootdown ack protocol and address-space model still pending) |
 | 8 | Advanced: topology structures, hotplug, NUMA, performance (topology structures done; hotplug, NUMA detail, performance pending) |
 
