@@ -1,10 +1,12 @@
 # axiomeOS SMP Implementation
 
 > Status: Phase 1 (CPU discovery), Phase 2 (Local APIC abstraction),
-> Phase 3 (AP start orchestration + trampoline handoff) and
+> Phase 3 (AP start orchestration + trampoline handoff),
 > Phase 4 (per-CPU infrastructure: `cpu_local`, GS-based CPU
-> access, per-CPU interrupt state) are implemented (see
-> "Implemented in Phase 3" and "Implemented in Phase 4" and
+> access, per-CPU interrupt state) and Phase 5 (Synchronization:
+> spinlocks with IRQ-safe variants, mutex, locking rules) are
+> implemented (see "Implemented in Phase 3",
+> "Implemented in Phase 4" and "Implemented in Phase 5" and
 > "Known limitations"). The local APIC is switched to x2APIC
 > mode when the CPU supports it (see "Implemented in Phase 2").
 
@@ -251,6 +253,37 @@ uint32_t cpu_irq_nesting(const struct cpu_info *ci);
 - The IRQ accessors get/set the per-CPU interrupt state (IF on
   `irq_enabled` bit 0, pending count, nesting depth).
 
+## Implemented in Phase 5 (Synchronization)
+
+`kernel/spinlock.h` provides the synchronization primitives:
+
+```c
+typedef struct { volatile int locked; } spinlock_t;
+typedef struct { spinlock_t lock; int count; } mutex_t;
+
+#define SPINLOCK_INIT {0}
+#define MUTEX_INIT {SPINLOCK_INIT, 0}
+
+void spin_lock(spinlock_t *lock);
+void spin_unlock(spinlock_t *lock);
+int  spin_trylock(spinlock_t *lock);
+unsigned long spin_lock_irq(spinlock_t *lock);
+void spin_unlock_irq(spinlock_t *lock, unsigned long flags);
+
+void mutex_lock(mutex_t *m);
+void mutex_unlock(mutex_t *m);
+int  mutex_trylock(mutex_t *m);
+unsigned long mutex_lock_irq(mutex_t *m);
+void mutex_unlock_irq(mutex_t *m, unsigned long flags);
+```
+
+- Spinlocks use GCC atomic builtins with explicit ordering
+  (`__sync_lock_test_and_set` / `__sync_lock_release`).
+- A mutex is a spinlock plus a recursive count: the spinlock is
+  released only when the last holder unlocks.
+- IRQ-safe critical sections save/restore the interrupt state
+  through the HAL (x86: pushfq/cli + popfq; ARM64: DAIF).
+
 ## Phase plan
 
 | Phase | Deliverable |
@@ -259,7 +292,7 @@ uint32_t cpu_irq_nesting(const struct cpu_info *ci);
 | 2 | Local APIC abstraction (xAPIC, x2APIC, EOI, IPI: `apic_send_ipi`, `apic_send_init`, `apic_send_startup`), IPI vectors (reschedule / TLB shootdown / generic) (done) |
 | 3 | AP startup: real-mode trampoline in low physical memory, INIT/SIPI protocol, per-AP init (GDT/IDT/TSS/stack/GS base/APIC), startup handshake with bounded timeouts and `CPU_FAILED` state (orchestration and handoff done; per-AP init pending) |
 | 4 | Per-CPU infrastructure: `cpu_local`, GS-based CPU access, per-CPU interrupt state/nesting (done) |
-| 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex audit, locking rules |
+| 5 | Synchronization: atomics with explicit ordering, spinlocks (incl. IRQ-safe variants), mutex, locking rules (done) |
 | 6 | Scheduler integration: per-CPU runqueues, per-CPU idle threads, affinity, task migration, work stealing (deferred per project decision) |
 | 7 | Memory management: allocator synchronization, address-space model, TLB shootdown protocol (ack before reclaim) |
 | 8 | Advanced: topology structures, hotplug, NUMA, performance |

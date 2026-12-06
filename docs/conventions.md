@@ -209,7 +209,9 @@ _start:
 ## 8. Interrupt Safety
 
 - Interrupt handlers must be short and deterministic
-- Use `spinlock_irqsave()` / `spinlock_irqrestore()` to protect shared data
+- Use `spin_lock_irq()` / `spin_unlock_irq(lock, flags)` (or the
+  mutex equivalents `mutex_lock_irq()` / `mutex_unlock_irq(m, flags)`)
+  to protect shared data in interrupt context
 - Defer heavy work to bottom halves / work queues
 - Every ISR saves/restores all registers it modifies
 
