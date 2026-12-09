@@ -16,3 +16,4 @@ a simple, lightweight operating system
 - [Building axiomeOS](docs/building.md)
 - [Boot splash and debug mode](docs/boot-splash.md) — logo/progress-bar configuration and `debug=1` framebuffer logs.
 - [axmui — native HTML+CSS UI toolkit](docs/axmui.md) — the de-facto GUI library for all built-in desktop apps (no WebKit, pure native raster).
+- [axdrivers implementation plan](docs/axdrivers-plan.md) — phased plan for the axdrivers driver kit (core, kernel SDK, resource manager, userspace runtime, axdriverd, classes, isolation).
