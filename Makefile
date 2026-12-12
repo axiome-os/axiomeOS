@@ -211,10 +211,22 @@ $(BUILD_DIR)/%_user.o: userspace/%.c
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-# Host-side axiomefs formatter (enhanced to take a disk image + offset).
-$(BUILD_DIR)/kernel/mkfs_axiomefs: tools/mkfs_axiomefs.c
+# Host-side AXFS2 formatter (enhanced to take a disk image + offset).
+$(BUILD_DIR)/kernel/mkfs_axfs2: tools/mkfs_axfs2.c \
+	fs/axfs2/core/volume.c fs/axfs2/core/dir.c fs/axfs2/core/file.c \
+	fs/axfs2/core/extent_tree.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/dir.h \
+	fs/axfs2/format/extent.h fs/axfs2/format/extent_leaf.h \
+	fs/axfs2/format/extent_index.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/dir_tree.h \
+	fs/axfs2/core/file.h fs/axfs2/core/extent_tree.h
 	@mkdir -p $(dir $@)
-	$(HOSTCC) -O2 -Wall -I $(REPO_ROOT) -o $@ $<
+	$(HOSTCC) -O2 -Wall \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
 
 # The UEFI loader binary. Rebuilt by the bootloader sub-make when any of its
 # sources or the shared splash headers change.
@@ -242,13 +254,13 @@ $(BOOT_FAT): $(BUILD_DIR)/kernel/kernel.elf $(BUILD_DIR)/bootloader/BOOTX64.EFI 
 	mmd -i $@ ::EFI ::EFI/BOOT
 	mcopy -i $@ $(BUILD_DIR)/bootloader/BOOTX64.EFI ::EFI/BOOT/BOOTX64.EFI
 
-# ROOT partition: a standalone axiomefs volume populated from the manifest.
-# mkfs_axiomefs gets offset 0 because this file *is* the whole partition.
-$(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axiomefs root_manifest.txt $(MANIFEST_BINS)
+# ROOT partition: a standalone AXFS2 volume populated from the manifest.
+# mkfs_axfs2 gets offset 0 because this file *is* the whole partition.
+$(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 root_manifest.txt $(MANIFEST_BINS)
 	@mkdir -p $(dir $@)
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=512 count=$(ROOT_PART_SECTORS) 2>/dev/null
-	$(BUILD_DIR)/kernel/mkfs_axiomefs $@ 0 root_manifest.txt
+	$(BUILD_DIR)/kernel/mkfs_axfs2 $@ 0 root_manifest.txt
 
 # Assemble a 256MB MBR disk:
 #   * partition 0: FAT32 ESP "BOOT" (LBA 2048) holding EFI/BOOT/BOOTX64.EFI
@@ -265,7 +277,7 @@ $(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axiomefs root_manifest.txt $(MANIFEST_BIN
 # stamps, so a missed overlay self-heals on the next build.
 BOOT_STAMP := $(BUILD_DIR)/.stamp-boot
 ROOT_STAMP := $(BUILD_DIR)/.stamp-root
-$(DISK_PATH): $(BUILD_DIR)/kernel/mkfs_axiomefs $(BOOT_FAT) $(ROOT_AXFS) tools/mkpart.py
+$(DISK_PATH): $(BUILD_DIR)/kernel/mkfs_axfs2 $(BOOT_FAT) $(ROOT_AXFS) tools/mkpart.py
 	@mkdir -p $(BUILD_DIR)
 	@target=$(DISK_PATH); \
 		if [ ! -f "$$target" ] || find tools/mkpart.py -newer "$$target" >/dev/null 2>&1; then \
@@ -384,7 +396,14 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/kernel_string_test \
 	$(BUILD_DIR)/tests/kernel_net_util_test \
 	$(BUILD_DIR)/tests/kernel_layout_test \
-	$(BUILD_DIR)/tests/dynlink_regress_test
+	$(BUILD_DIR)/tests/dynlink_regress_test \
+	$(BUILD_DIR)/tests/axfs2_format_test \
+	$(BUILD_DIR)/tests/axfs2_volume_test \
+	$(BUILD_DIR)/tests/axfs2_extent_tree_test \
+	$(BUILD_DIR)/tests/axfs2_file_test \
+	$(BUILD_DIR)/tests/axfs2_dir_test \
+	$(BUILD_DIR)/tests/axfs2_xattr_test \
+	$(BUILD_DIR)/tests/axfs2_transaction_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -428,6 +447,103 @@ $(BUILD_DIR)/tests/kernel_net_util_test: tests/kernel_net_util_test.c kernel/net
 $(BUILD_DIR)/tests/kernel_layout_test: tests/kernel_layout_test.c kernel/elf.h kernel/axiomefs.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
+
+# AXFS2 format layout: CRC-64, fixed structure sizes/offsets, and
+# superblock validation. The format core lives in fs/axfs2/format.
+$(BUILD_DIR)/tests/axfs2_format_test: tests/axfs2_format_test.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/extent.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/fs/axfs2/format -o $@ $^
+
+# AXFS2 volume: create/open, block allocation and deallocation.
+$(BUILD_DIR)/tests/axfs2_volume_test: tests/axfs2_volume_test.c \
+	fs/axfs2/core/volume.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
+
+# AXFS2 file mapping: inode load, size handling, holes, and
+# extent lookup through a file handle.
+$(BUILD_DIR)/tests/axfs2_file_test: tests/axfs2_file_test.c \
+	fs/axfs2/core/file.c fs/axfs2/core/extent_tree.c fs/axfs2/core/volume.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/extent.h \
+	fs/axfs2/format/extent_leaf.h fs/axfs2/format/extent_index.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/extent_tree.h fs/axfs2/core/file.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
+
+# AXFS2 extent tree: index root, leaf children, insert/lookup,
+# and leaf split on a formatted volume.
+$(BUILD_DIR)/tests/axfs2_extent_tree_test: tests/axfs2_extent_tree_test.c \
+	fs/axfs2/core/extent_tree.c fs/axfs2/core/volume.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/extent.h \
+	fs/axfs2/format/extent_leaf.h fs/axfs2/format/extent_index.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/extent_tree.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
+
+# AXFS2 directory: B+ tree insert/lookup/remove.
+$(BUILD_DIR)/tests/axfs2_dir_test: tests/axfs2_dir_test.c \
+	fs/axfs2/core/dir.c fs/axfs2/core/volume.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/extent.h \
+	fs/axfs2/format/dir.h fs/axfs2/format/extent_index.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/dir_tree.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
+
+# AXFS2 xattr tree: set/get/replace/remove (design mirrors the
+# directory B+ tree).
+$(BUILD_DIR)/tests/axfs2_xattr_test: tests/axfs2_xattr_test.c \
+	fs/axfs2/core/xattr.c fs/axfs2/core/volume.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/extent.h \
+	fs/axfs2/format/xattr.h fs/axfs2/format/extent_index.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/xattr_tree.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
+
+# AXFS2 transactions: begin/commit/abort and the superblock
+# transaction id as the commit point.
+$(BUILD_DIR)/tests/axfs2_transaction_test: tests/axfs2_transaction_test.c \
+	fs/axfs2/core/transaction.c fs/axfs2/core/volume.c \
+	fs/axfs2/core/dir.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/dir.h \
+	fs/axfs2/format/extent_index.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/transaction.h \
+	fs/axfs2/core/dir_tree.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
 
 # Dynamic-linker regression: build a real PIE executable + shared library, then
 # run kernel/dynlink.c against them (raw buffers, load bias 0, no execution -
