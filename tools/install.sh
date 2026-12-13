@@ -3,6 +3,7 @@ set -euo pipefail
 
 DEV="${1:-}"
 BUILD_DIR="${2:-build}"
+AUTO_YES="${3:-}"
 
 if [ -z "$DEV" ]; then
     echo "Usage: sudo $0 /dev/sdX [build_dir]"
@@ -37,11 +38,13 @@ fi
 echo "=== axiomeOS Installer (UEFI) ==="
 echo "Target device: $DEV"
 echo ""
-echo "WARNING: This will DESTROY ALL DATA on $DEV!"
-read -r -p "Are you sure? (type YES to continue): " confirm
-if [ "$confirm" != "YES" ]; then
-    echo "Aborted."
-    exit 1
+if [ "$AUTO_YES" != "-y" ] && [ "$AUTO_YES" != "--yes" ]; then
+    echo "WARNING: This will DESTROY ALL DATA on $DEV!"
+    read -r -p "Are you sure? (type YES to continue): " confirm
+    if [ "$confirm" != "YES" ]; then
+        echo "Aborted."
+        exit 1
+    fi
 fi
 
 # Partition layout (no overlaps!):

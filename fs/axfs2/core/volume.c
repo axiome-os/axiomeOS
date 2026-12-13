@@ -434,10 +434,18 @@ int axfs2_volume_reclaim_orphans(struct axfs2_volume *v)
     if (!v || !v->ops || !v->total_blocks)
         return -1;
     uint64_t total = v->total_blocks;
-    /* One bit per block; sized from the volume so the
-       reference set cannot overflow. */
-    uint8_t seen[(total + 7) / 8];
-    __builtin_memset(seen, 0, (total + 7) / 8);
+    /* One bit per block. Kept in a static buffer, not a stack VLA: at
+       mount time this runs on the kernel bootstrap stack under several
+       4 KiB block-buffer frames, and a volume-sized VLA overflows it,
+       silently corrupting whatever lives below the stack. The cap is
+       1M blocks (4 GiB); larger volumes fail the open cleanly instead.
+       Not re-entrant: opens are serialized by callers. */
+    static uint8_t seen_buf[128 * 1024];
+    uint64_t seen_bytes = (total + 7) / 8;
+    if (seen_bytes > sizeof(seen_buf))
+        return -1;
+    uint8_t *seen = seen_buf;
+    __builtin_memset(seen, 0, seen_bytes);
 
     /* Superblock blocks 0 and 1. */
     if (ref_mark(seen, total, 0) != 0 ||

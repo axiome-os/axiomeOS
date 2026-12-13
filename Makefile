@@ -54,6 +54,7 @@ endif
 export CC CXX AS LD
 
 DEV ?= /dev/sdx
+USB_IMG ?= $(BUILD_DIR)/axiome-usb.img
 
 # QEMU 3D: virtio-gpu VirGL. Requires host virglrenderer + GL display (Linux-like).
 # See ~/linux/drivers/gpu/drm/virtio/virtgpu_drv.c:features[] + virtio_has_feature().
@@ -599,6 +600,13 @@ debug: disk.img
 
 install: disk.img
 	$(SUDO) $(CURDIR)/tools/install.sh $(DEV) $(BUILD_DIR)
+
+usb.img: disk.img
+	truncate -s 1G $(USB_IMG)
+	@LOOP_DEV=$$($(SUDO) losetup -fP --show $(USB_IMG)); \
+	trap '$(SUDO) losetup -d $$LOOP_DEV 2>/dev/null || true' EXIT; \
+	$(SUDO) $(CURDIR)/tools/install.sh $$LOOP_DEV $(BUILD_DIR) -y
+	@echo "Image ready: $(USB_IMG)"
 
 clean:
 	rm -rf $(BUILD_DIR)/isodir $(BUILD_DIR)/isowork $(BUILD_DIR)/boot.fat \
