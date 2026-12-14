@@ -397,6 +397,7 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/kernel_string_test \
 	$(BUILD_DIR)/tests/kernel_net_util_test \
 	$(BUILD_DIR)/tests/kernel_layout_test \
+	$(BUILD_DIR)/tests/acpi_s5_test \
 	$(BUILD_DIR)/tests/dynlink_regress_test \
 	$(BUILD_DIR)/tests/axfs2_format_test \
 	$(BUILD_DIR)/tests/axfs2_volume_test \
@@ -446,6 +447,10 @@ $(BUILD_DIR)/tests/kernel_net_util_test: tests/kernel_net_util_test.c kernel/net
 	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
 
 $(BUILD_DIR)/tests/kernel_layout_test: tests/kernel_layout_test.c kernel/elf.h kernel/axiomefs.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
+
+$(BUILD_DIR)/tests/acpi_s5_test: tests/acpi_s5_test.c kernel/acpi.h kernel/acpi_s5.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
 
