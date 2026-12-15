@@ -1317,6 +1317,26 @@ static void poll_panel(void)
     }
 }
 
+/* Free a session child's surface+buffer immediately on exit, instead
+   of leaving its last frame composited until the 1s reaper tick
+   (which reads as screen blink between OOBE/login/session). */
+static void sess_free_surface(long pid)
+{
+    int i;
+    for (i = 0; i < MAX_SURFACES; i++)
+    {
+        struct surface *s = &g_surfaces[i];
+        if (s->used && s->pid == pid)
+        {
+            struct buffer *b = buffer_find(s->buffer_id);
+            surface_free(s);
+            if (b)
+                buffer_free(b);
+            g_need_render = 1;
+        }
+    }
+}
+
 /* Drive OOBE -> login -> user session -> login. Called every frame;
    only acts on transitions (process exit or retry time reached). */
 static void poll_session(void)
@@ -1330,6 +1350,7 @@ static void poll_session(void)
         if (q != g_sess_pid)
             return;
         kind = g_sess_kind;
+        sess_free_surface(g_sess_pid);
         g_sess_pid = -1;
         g_spawn_pending = 0;
         if (kind == SESS_USER)
