@@ -140,7 +140,7 @@ CRT0_OBJ := $(BUILD_DIR)/user_crt0.o
 # changes (syscall.h stat layout, util.h ax_strerror, errno.h additions)
 # silently leave stale objects linked into the ELFs.
 USER_HEADERS := $(wildcard userspace/libc/*.h userspace/*.h \
-	userspace/libaxw/*.h userspace/libaluminium/*.h)
+	userspace/libaxw/*.h userspace/libaluminium/*.h userspace/axmui/*.h)
 
 LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/stdlib.c userspace/libc/stdio.c \
