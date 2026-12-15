@@ -1,5 +1,6 @@
 #include "syscall.h"
 #include "errno.h"
+#include "utime.h"
 #include <stddef.h>
 
 long ax_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6)
@@ -157,7 +158,16 @@ int sys_ps(void *buf, int max)
 {
     return (int)ax_syscall6(SYS_PS, (long)buf, (long)max, 0, 0, 0, 0);
 }
-void sys_exit(int code) { ax_syscall6(SYS_EXIT, (long)code, 0, 0, 0, 0, 0); }
+/* Weak: host unit tests link syscall.c subsets without stdio.o. */
+extern void ax_stdio_flush_all(void) __attribute__((weak));
+void sys_exit(int code)
+{
+    /* Programs exit through here directly (bypassing libc exit()),
+       so buffered stdout must be flushed now or it is lost. */
+    if (ax_stdio_flush_all)
+        ax_stdio_flush_all();
+    ax_syscall6(SYS_EXIT, (long)code, 0, 0, 0, 0, 0);
+}
 void sys_reboot(void) { ax_syscall6(SYS_REBOOT, 0, 0, 0, 0, 0, 0); }
 void sys_poweroff(void) { ax_syscall6(SYS_POWEROFF, 0, 0, 0, 0, 0, 0); }
 int sys_getpwnam(const char *name, uid_t *uid, gid_t *gid)
@@ -333,4 +343,114 @@ long pread(int fd, void *buf, size_t len, long off)
 long pwrite(int fd, const void *buf, size_t len, long off)
 {
     return ax_syscall6(SYS_PWRITE, (long)fd, (long)buf, (long)len, off, 0, 0);
+}
+
+/* ---- Batch-0 wrappers ---- */
+
+int lstat(const char *path, struct stat *st)
+{
+    return (int)ax_syscall6(SYS_LSTAT, (long)path, (long)st, 0, 0, 0, 0);
+}
+
+int statfs(const char *path, struct statfs *buf)
+{
+    return (int)ax_syscall6(SYS_STATFS, (long)path, (long)buf, 0, 0, 0, 0);
+}
+
+int dup(int oldfd)
+{
+    return (int)ax_syscall6(SYS_DUP, (long)oldfd, 0, 0, 0, 0, 0);
+}
+
+int rename(const char *oldpath, const char *newpath)
+{
+    return (int)ax_syscall6(SYS_RENAME, (long)oldpath, (long)newpath, 0, 0, 0, 0);
+}
+
+int link(const char *oldpath, const char *newpath)
+{
+    return (int)ax_syscall6(SYS_LINK, (long)oldpath, (long)newpath, 0, 0, 0, 0);
+}
+
+int symlink(const char *target, const char *linkpath)
+{
+    return (int)ax_syscall6(SYS_SYMLINK, (long)target, (long)linkpath, 0, 0, 0, 0);
+}
+
+long readlink(const char *path, char *buf, size_t bufsz)
+{
+    return ax_syscall6(SYS_READLINK, (long)path, (long)buf, (long)bufsz, 0, 0, 0);
+}
+
+int access(const char *path, int mode)
+{
+    return (int)ax_syscall6(SYS_ACCESS, (long)path, (long)mode, 0, 0, 0, 0);
+}
+
+int sys_utime(const char *path, long long atime, long long mtime)
+{
+    return (int)ax_syscall6(SYS_UTIME, (long)path, (long)atime, (long)mtime, 0, 0, 0);
+}
+
+long getpid(void)
+{
+    return ax_syscall6(SYS_GETPID, 0, 0, 0, 0, 0, 0);
+}
+
+int utime(const char *path, const struct utimbuf *times)
+{
+    long long a = -1, m = -1;   /* -1 = now (sys_utime convention) */
+    if (times)
+    {
+        a = (long long)times->actime;
+        m = (long long)times->modtime;
+    }
+    return sys_utime(path, a, m);
+}
+
+int truncate(const char *path, unsigned long long length)
+{
+    return (int)ax_syscall6(SYS_TRUNCATE, (long)path, (long)length, 0, 0, 0, 0);
+}
+
+long sys_uptime(void)
+{
+    return ax_syscall6(SYS_UPTIME, 0, 0, 0, 0, 0, 0);
+}
+
+int sys_getpwuid(unsigned int uid, char *namebuf, size_t bufsz)
+{
+    return (int)ax_syscall6(SYS_GETPWUID, (long)uid, (long)namebuf,
+                            (long)bufsz, 0, 0, 0);
+}
+
+int sys_meminfo(struct meminfo *mi)
+{
+    return (int)ax_syscall6(SYS_MEMINFO, (long)mi, 0, 0, 0, 0, 0);
+}
+
+long sys_spawnve(const char *path, char *const argv[], char *const envp[])
+{
+    return ax_syscall6(SYS_SPAWNVE, (long)path, (long)argv, (long)envp, 0, 0, 0);
+}
+
+int sys_sethostname(const char *name)
+{
+    return (int)ax_syscall6(SYS_SETHOSTNAME, (long)name, 0, 0, 0, 0, 0);
+}
+
+int sys_mountlist(struct mount_info *out, int max)
+{
+    return (int)ax_syscall6(SYS_MOUNTLIST, (long)out, (long)max, 0, 0, 0, 0);
+}
+
+int sys_settime(unsigned long long utc_sec)
+{
+    return (int)ax_syscall6(SYS_SETTIME, (long)utc_sec, 0, 0, 0, 0, 0);
+}
+
+#define AX_TCGETS 0x5401
+int isatty(int fd)
+{
+    return ioctl(fd, AX_TCGETS, 0) == 0;
 }

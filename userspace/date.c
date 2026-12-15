@@ -150,8 +150,12 @@ static void print_fmt(const char *fmt, const struct tm *t, time_t epoch)
 static void usage(void)
 {
     puts("Usage: date [OPTION]... [+FORMAT]");
-    puts("Display the current time in the given FORMAT.");
+    puts("Display the current time in the given FORMAT, or set the time.");
     puts("");
+    puts("  -d, --date=DATE        display the time described by DATE");
+    puts("                         (@EPOCH, 'YYYY-MM-DD [HH:MM[:SS]]')");
+    puts("  -r, --reference=FILE   display the last modification time of FILE");
+    puts("  -s, --set=DATE         set the time described by DATE (admin)");
     puts("  -u, --utc, --universal   print Coordinated Universal Time");
     puts("  -R, --rfc-email          output in RFC 2822 format");
     puts("  -I[TIMESPEC], --iso-8601[=TIMESPEC]");
@@ -164,6 +168,75 @@ static void usage(void)
     puts("FORMAT characters include: %a %b %e %H:%M:%S %Z %Y %s and more.");
 }
 
+static long long days_from_civil(long long y, int m, int d)
+{
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned long long yoe = (unsigned long long)(y - era * 400);
+    unsigned long long doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    unsigned long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (long long)doe - 719468;
+}
+
+static int parse_date_str(const char *s, long long *out)
+{
+    if (!s || !*s)
+        return -1;
+    if (strcmp(s, "now") == 0)
+    {
+        *out = (long long)time(0);
+        return 0;
+    }
+    if (s[0] == '@')
+    {
+        char *end = 0;
+        long long v = strtoll(s + 1, &end, 10);
+        if (end == s + 1 || *end != 0)
+            return -1;
+        *out = v;
+        return 0;
+    }
+    const char *p = s;
+    char *end = 0;
+    long y, mo, d, h = 0, mi = 0, sec = 0;
+    y = strtol(p, &end, 10);
+    if (end == p || *end != '-')
+        return -1;
+    mo = strtol(end + 1, &end, 10);
+    if (*end != '-')
+        return -1;
+    d = strtol(end + 1, &end, 10);
+    p = end;
+    if (*p == ' ' || *p == 'T')
+    {
+        const char *q = p + 1;
+        long v = strtol(q, &end, 10);
+        if (end != q)
+        {
+            h = v;
+            q = end;
+            if (*q == ':')
+            {
+                v = strtol(q + 1, &end, 10);
+                if (end != q + 1)
+                {
+                    mi = v;
+                    q = end;
+                    if (*q == ':')
+                    {
+                        v = strtol(q + 1, &end, 10);
+                        if (end != q + 1)
+                            sec = v;
+                    }
+                }
+            }
+        }
+    }
+    *out = days_from_civil(y, (int)mo, (int)d) * 86400LL +
+           h * 3600LL + mi * 60LL + sec;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int utc = 0;
@@ -171,6 +244,9 @@ int main(int argc, char **argv)
     const char *iso = 0;       /* "-I" style: use default seconds */
     const char *rfc3339 = 0;
     const char *format = 0;
+    long long display_epoch = 0;
+    int have_display_epoch = 0;
+    const char *set_date = 0;
 
     for (int i = 1; i < argc; i++)
     {
@@ -180,7 +256,7 @@ int main(int argc, char **argv)
             for (int j = i + 1; j < argc; j++)
             {
                 if (argv[j][0] == '+' && argv[j][1] != 0 && !format)
-                    format = argv[j];
+                    format = argv[j] + 1;   /* strip the leading '+' */
                 else
                 {
                     fprintf(stderr, "date: extra operand '%s'\n", argv[j]);
@@ -193,7 +269,7 @@ int main(int argc, char **argv)
         {
             if (a[0] == '+' && a[1] != 0 && !format)
             {
-                format = a;
+                format = a + 1;   /* strip the leading '+' */
                 continue;
             }
             fprintf(stderr, "date: extra operand '%s'\n", a);
@@ -214,16 +290,61 @@ int main(int argc, char **argv)
             if (strcmp(opt, "iso-8601") == 0) { iso = "seconds"; continue; }
             if (strncmp(opt, "iso-8601=", 9) == 0) { iso = opt + 9; continue; }
             if (strncmp(opt, "rfc-3339=", 9) == 0) { rfc3339 = opt + 9; continue; }
-            if (strcmp(opt, "date") == 0)
+            if (strcmp(opt, "date") == 0 || strncmp(opt, "date=", 5) == 0)
             {
-                fprintf(stderr, "date: -d/--date is not supported\n");
-                sys_exit(1);
+                const char *val = opt[4] == '=' ? opt + 5 : 0;
+                if (!val)
+                {
+                    if (i + 1 >= argc)
+                    {
+                        fprintf(stderr, "date: option '--date' requires an argument\n");
+                        sys_exit(1);
+                    }
+                    val = argv[++i];
+                }
+                if (parse_date_str(val, &display_epoch) < 0)
+                {
+                    fprintf(stderr, "date: invalid date '%s'\n", val);
+                    sys_exit(1);
+                }
+                have_display_epoch = 1;
+                continue;
             }
-            if (strcmp(opt, "reference") == 0)
+            if (strcmp(opt, "reference") == 0 || strncmp(opt, "reference=", 10) == 0)
             {
-                fprintf(stderr, "date: -r/--reference requires file "
-                        "timestamps, which this VFS stat does not provide\n");
-                sys_exit(1);
+                const char *val = opt[9] == '=' ? opt + 10 : 0;
+                if (!val)
+                {
+                    if (i + 1 >= argc)
+                    {
+                        fprintf(stderr, "date: option '--reference' requires an argument\n");
+                        sys_exit(1);
+                    }
+                    val = argv[++i];
+                }
+                struct stat st;
+                if (stat(val, &st) < 0)
+                {
+                    fprintf(stderr, "date: %s: %s\n", val, ax_strerror(errno));
+                    sys_exit(1);
+                }
+                display_epoch = st.st_mtime;
+                have_display_epoch = 1;
+                continue;
+            }
+            if (strcmp(opt, "set") == 0 || strncmp(opt, "set=", 4) == 0)
+            {
+                set_date = opt[3] == '=' ? opt + 4 : 0;
+                if (!set_date)
+                {
+                    if (i + 1 >= argc)
+                    {
+                        fprintf(stderr, "date: option '--set' requires an argument\n");
+                        sys_exit(1);
+                    }
+                    set_date = argv[++i];
+                }
+                continue;
             }
             fprintf(stderr, "date: unrecognized option '%s'\n", a);
             sys_exit(1);
@@ -246,18 +367,48 @@ int main(int argc, char **argv)
                 c--;
                 break;
             case 'd':
-                fprintf(stderr, "date: -d is not supported\n");
-                sys_exit(1);
-                break;
             case 'r':
-                fprintf(stderr, "date: -r requires file timestamps, which "
-                        "this VFS stat does not provide\n");
-                sys_exit(1);
+            case 's': {
+                char oc = *c;
+                const char *val = 0;
+                if (c[1] != 0)
+                {
+                    val = c + 1;
+                    while (*c)
+                        c++;
+                    c--;
+                }
+                else if (i + 1 < argc)
+                    val = argv[++i];
+                else
+                {
+                    fprintf(stderr, "date: option requires an argument -- '%c'\n", oc);
+                    sys_exit(1);
+                }
+                if (oc == 'd')
+                {
+                    if (parse_date_str(val, &display_epoch) < 0)
+                    {
+                        fprintf(stderr, "date: invalid date '%s'\n", val);
+                        sys_exit(1);
+                    }
+                    have_display_epoch = 1;
+                }
+                else if (oc == 'r')
+                {
+                    struct stat st;
+                    if (stat(val, &st) < 0)
+                    {
+                        fprintf(stderr, "date: %s: %s\n", val, ax_strerror(errno));
+                        sys_exit(1);
+                    }
+                    display_epoch = st.st_mtime;
+                    have_display_epoch = 1;
+                }
+                else
+                    set_date = val;
                 break;
-            case 's':
-                fprintf(stderr, "date: -s (set time) is not supported\n");
-                sys_exit(1);
-                break;
+            }
             default:
                 fprintf(stderr, "date: invalid option -- '%c'\n", *c);
                 fprintf(stderr, "Try 'date --help' for more information.\n");
@@ -266,7 +417,24 @@ int main(int argc, char **argv)
         }
     }
 
-    time_t now = time(NULL);
+    if (set_date)
+    {
+        long long ep = 0;
+        if (parse_date_str(set_date, &ep) < 0)
+        {
+            fprintf(stderr, "date: invalid date '%s'\n", set_date);
+            sys_exit(1);
+        }
+        if (sys_settime((unsigned long long)ep) < 0)
+        {
+            fprintf(stderr, "date: cannot set date: %s\n", ax_strerror(errno));
+            sys_exit(1);
+        }
+        display_epoch = ep;
+        have_display_epoch = 1;
+    }
+
+    time_t now = have_display_epoch ? (time_t)display_epoch : time(NULL);
     const struct tm *t = utc ? gmtime(&now) : localtime(&now);
 
     if (!format)

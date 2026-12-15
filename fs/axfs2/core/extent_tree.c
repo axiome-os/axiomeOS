@@ -252,6 +252,7 @@ int axfs2_extent_tree_insert(struct axfs2_volume *v, uint64_t root_block,
 {
     if (!v || block_count == 0)
         return -1;
+    axfs2_volume_note_parent(v, root_block);
     uint64_t leaf_block = 0;
     if (find_leaf_for(v, root_block, logical_start, &leaf_block) != 0)
         return -1;
@@ -348,6 +349,7 @@ int axfs2_extent_tree_remove(struct axfs2_volume *v, uint64_t root_block,
 {
     if (!v)
         return -1;
+    axfs2_volume_note_parent(v, root_block);
     uint64_t leaf_block = 0;
     if (find_leaf_for(v, root_block, logical_start, &leaf_block) != 0)
         return -1;
@@ -373,8 +375,8 @@ int axfs2_extent_tree_remove(struct axfs2_volume *v, uint64_t root_block,
                          blk + 8 + (i + 1) * sizeof(struct axfs2_extent),
                          sizeof(struct axfs2_extent));
     }
-    /* Zero the vacated slot. */
-    __builtin_memset(blk + 8 + pos * sizeof(struct axfs2_extent), 0,
+    /* Zero the vacated slot (the last one, now past the count). */
+    __builtin_memset(blk + 8 + (n - 1) * sizeof(struct axfs2_extent), 0,
                      sizeof(struct axfs2_extent));
     axfs2_extent_leaf_set_entry_count(blk, n - 1);
     axfs2_block_set_checksum(blk);

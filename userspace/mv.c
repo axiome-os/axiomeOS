@@ -29,6 +29,14 @@ static int copy_file(const char *src, const char *dst)
         if (stat(dst, &s) == 0)
             return 1; /* leave in place, not an error */
     }
+    /* Fast path: kernel rename (atomic on ramfs; copy fallback inside
+       the kernel for regular files on other filesystems). */
+    if (rename(src, dst) == 0)
+    {
+        if (opt_verbose)
+            printf("renamed '%s' -> '%s'\n", src, dst);
+        return 0;
+    }
     int in = open(src, O_RDONLY);
     if (in < 0)
     {
@@ -157,6 +165,13 @@ static int move_dir(const char *src, const char *dst)
                 return 1;
         }
         target = dst;
+    }
+    /* Fast path: kernel rename (whole subtree on ramfs). */
+    if (strcmp(src, target) != 0 && rename(src, target) == 0)
+    {
+        if (opt_verbose)
+            printf("renamed '%s' -> '%s'\n", src, target);
+        return 0;
     }
     if (mkdir(target) < 0)
     {

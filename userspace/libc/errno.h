@@ -9,6 +9,7 @@ extern int errno;
 #define ENOENT 2
 #define EPERM  1
 #define ESRCH  3
+#define EINTR  4
 #define EFAULT 14
 #define EACCES 13
 #define EEXIST 17
@@ -19,6 +20,15 @@ extern int errno;
 #define EAGAIN 11
 #define EIO    5
 #define E2BIG  7
+#define EXDEV  18
+#define ENOSPC 28
+#define ESPIPE 29
+#define EROFS  30
+#define ELOOP  40
+#define ENOTEMPTY 39
+#define EMFILE 24
+#define EPIPE  32
+#define ERANGE 34
 
 /* perror - print error message to stderr */
 void perror(const char *s);

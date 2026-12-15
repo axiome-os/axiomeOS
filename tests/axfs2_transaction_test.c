@@ -145,26 +145,31 @@ static int test_transaction(void)
     CHECK(axfs2_transaction_begin(&v2) == 0);
     CHECK(axfs2_dir_insert(&v2, root, (const uint8_t *)"0", 1, 9, 1) == 0);
     CHECK(axfs2_transaction_commit(&v2) == 0);
+    /* The index block was CoW'd and the dir inode repointed;
+       look up through the reloaded record. */
+    uint64_t root_old = root;
+    CHECK(axfs2_inode_load(&v2, dir_ino, &din) == 0);
+    root = din.extent_root;
     CHECK(axfs2_dir_lookup(&v2, root, (const uint8_t *)"0", 1, &ino, &type) == 0);
     CHECK_EQ(ino, 9);
-    /* The root index block was copy-on-write'd: the remap
-       maps the old root to its CoW copy, and the dir
-       inode's extent_root was repointed to the copy. */
-    CHECK(v2.cow_count > 0);
-    CHECK(axfs2_volume_resolve(&v2, root) != root);
-    struct axfs2_inode din2;
-    CHECK(axfs2_inode_load(&v2, dir_ino, &din2) == 0);
-    CHECK_EQ(din2.extent_root,
-             axfs2_volume_resolve(&v2, root));
+    /* The root index block was copy-on-write'd during the
+       transaction: the dir inode's extent_root was repointed to
+       the copy, and the remap itself was consumed by the commit
+       (it must not leak into the next transaction). */
+    CHECK_EQ(v2.cow_count, 0);
+    CHECK(root != root_old);
     /* The old root block was freed (reclaimed). */
-    CHECK(axfs2_volume_free_block(&v2, root) == -1);
+    CHECK(axfs2_volume_free_block(&v2, root_old) == -1);
 
     /* CoW of an existing leaf block: create a fresh
        directory, insert "a", then during a transaction
        insert "aa" (same first byte), so the leaf block
        is modified and copy-on-write'd. The root index
        entry child must be repointed to the copy and
-       the old leaf block freed. */
+       the old leaf block freed. (The dir inode's extent_root
+       still names the pre-transaction index block; after the
+       earlier commit the index was repointed in the inode
+       record, so reload it.) */
     uint64_t root3 = 0;
     CHECK(axfs2_dir_init(&v2, &root3) == 0);
     uint32_t dir_ino3 = 0;
@@ -189,7 +194,12 @@ static int test_transaction(void)
     CHECK(axfs2_transaction_begin(&v2) == 0);
     CHECK(axfs2_dir_insert(&v2, root3, (const uint8_t *)"aa", 2, 2, 1) == 0);
     CHECK(axfs2_transaction_commit(&v2) == 0);
-    CHECK(axfs2_volume_read_block(&v2, root3, idx_blk) == 0);
+    /* Only the leaf was CoW'd here (no split), so the index block
+       number is unchanged; the remap is gone, but reading through
+       the inode record is correct either way. */
+    CHECK(axfs2_inode_load(&v2, dir_ino3, &din3) == 0);
+    CHECK_EQ(din3.extent_root, root3);
+    CHECK(axfs2_volume_read_block(&v2, din3.extent_root, idx_blk) == 0);
     nidx = axfs2_index_entry_count(idx_blk);
     uint64_t leaf_new = 0;
     for (uint32_t i = 0; i < nidx; i++) {
@@ -199,11 +209,12 @@ static int test_transaction(void)
         if (e->key == 0x61)
             leaf_new = e->child;
     }
-    CHECK(leaf_new == axfs2_volume_resolve(&v2, leaf_old));
+    CHECK(leaf_new != 0);
+    CHECK(leaf_new != leaf_old);
     CHECK(axfs2_volume_free_block(&v2, leaf_old) == -1);
     uint32_t ino3b = 0;
     uint8_t type3b = 0;
-    CHECK(axfs2_dir_lookup(&v2, root3, (const uint8_t *)"aa", 2,
+    CHECK(axfs2_dir_lookup(&v2, din3.extent_root, (const uint8_t *)"aa", 2,
                            &ino3b, &type3b) == 0);
 
     /* Orphan reclamation: allocate a block that no

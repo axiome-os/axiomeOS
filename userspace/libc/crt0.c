@@ -18,6 +18,9 @@ void _start(void)
         "mov %%r9, %%rsi\n\t"
         "call main\n\t"
         "mov %%eax, %%edi\n\t"
+        "push %%rdi\n\t"
+        "call ax_stdio_flush_all\n\t"
+        "pop %%rdi\n\t"
         "mov $%c[sc], %%rax\n\t"
         "syscall\n\t"
         : : [sc] "i" (SYS_EXIT)

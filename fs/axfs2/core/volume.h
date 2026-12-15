@@ -9,8 +9,10 @@
 #include "superblock.h"
 #include "inode.h"
 
-/* Max blocks staged by the transaction overlay. */
-#define AXFS2_TX_STAGE_MAX 16
+/* Max blocks staged by the transaction overlay. Sized for a
+   multi-block file write chunk (data is written direct, so the
+   stages are metadata: bitmaps, CoW'd leaves/index, inode table). */
+#define AXFS2_TX_STAGE_MAX 48
 
 /* Max copy-on-write remap entries. */
 #define AXFS2_COW_MAX 128
@@ -45,7 +47,22 @@ struct axfs2_volume {
     uint64_t cow_old[AXFS2_COW_MAX];
     uint64_t cow_new[AXFS2_COW_MAX];
     uint32_t cow_count;
+
+    /* Index blocks that parent leaves written during the active
+       transaction (noted by the dir/extent/xattr tree ops). The
+       commit repoint patches child pointers in exactly these
+       index blocks instead of scanning every inode's tree;
+       tx_parents_overflow forces the full-scan fallback. */
+    uint64_t tx_parents[32];
+    uint32_t tx_parent_count;
+    int tx_parents_overflow;
 };
+
+/* Record `index_block` as a parent index written this transaction
+   (see tx_parents). Tree mutation entry points call this with
+   their root block. */
+void axfs2_volume_note_parent(struct axfs2_volume *v,
+                              uint64_t index_block);
 
 /* Block number of the group bitmap for group `g`.
    Layout: block 0 primary superblock, block 1 backup superblock,
@@ -82,12 +99,22 @@ int axfs2_volume_alloc_block(struct axfs2_volume *v, uint64_t *out);
    currently allocated. */
 int axfs2_volume_free_block(struct axfs2_volume *v, uint64_t block);
 
-/* Allocate the next free inode record from the inode table
-   with the given type (AXFS2_INODE_FILE, AXFS2_INODE_DIR or
-   AXFS2_INODE_SYMLINK). Returns 0 and sets *out to the new
-   inode number on success, -1 if the inode table is full. */
+/* Allocate an inode record from the inode table with the given
+   type (AXFS2_INODE_FILE, AXFS2_INODE_DIR or AXFS2_INODE_SYMLINK):
+   the lowest free slot (a slot whose record does not carry its own
+   index as inode_number) is reused first; otherwise the table is
+   appended to by one record (`v->inode_count` grows and is
+   persisted to the superblock on transaction commit). Returns 0
+   and sets *out to the new inode number on success, -1 if the
+   inode table is full. */
 int axfs2_volume_alloc_inode(struct axfs2_volume *v, uint32_t in_type,
                              uint32_t *out);
+
+/* Release inode record `ino`: the record is cleared (marked free
+   for reuse by axfs2_volume_alloc_inode). The caller must already
+   have freed every block the inode referenced. Returns 0 on
+   success, -1 on invalid arguments (including the root inode). */
+int axfs2_volume_free_inode(struct axfs2_volume *v, uint32_t ino);
 
 /* Load inode record `ino`. Returns 0 on success, -1 on invalid
    arguments or I/O error. */

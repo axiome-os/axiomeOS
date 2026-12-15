@@ -110,11 +110,13 @@ int main(int argc, char **argv)
 
     if (do_clear)
     {
-        if (journal_clear() != 0)
+        int cfd = open(JOURNAL_PATH, O_WRONLY | O_CREAT | O_TRUNC);
+        if (cfd < 0)
         {
             printf("journal: clear failed\n");
             sys_exit(1);
         }
+        close(cfd);
         sys_exit(0);
     }
 

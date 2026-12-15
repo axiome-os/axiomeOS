@@ -409,8 +409,11 @@ int main(int argc, char **argv)
     struct axfs2_block_ops ops = { ram_read, ram_write, ram_flush };
 
     struct axfs2_volume v;
+    /* Format with spare inode slots beyond the populated ones:
+       the root volume is mounted read-write, and runtime creates
+       reuse these free slots (axfs2_volume_alloc_inode). */
     if (axfs2_volume_create(&v, &ops, &disk, part_blocks,
-                            (uint64_t)g_nnodes) != 0) {
+                            (uint64_t)g_nnodes + 1024) != 0) {
         fprintf(stderr, "mkfs_axfs2: volume create failed\n");
         return 1;
     }

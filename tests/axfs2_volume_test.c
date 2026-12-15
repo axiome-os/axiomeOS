@@ -125,11 +125,16 @@ static int test_axfs2_volume(void)
     CHECK_EQ(ri[1].mode, 0644);
     CHECK_EQ(ri[1].link_count, 1);
 
-    /* A volume whose inode table is already full rejects inode
-       allocation (32 records per block, table holds 32). */
+    /* A volume whose inode table holds 32 records: slots 1..31 are
+       free for reuse, then allocation fails once the table is full
+       (append would exceed the formatted table capacity). */
     struct axfs2_volume v3;
     CHECK(axfs2_volume_create(&v3, &ops, &disk, VOL_BLOCKS, 32) == 0);
     uint32_t ino3 = 0;
+    for (int i = 1; i < 32; i++) {
+        CHECK(axfs2_volume_alloc_inode(&v3, AXFS2_INODE_FILE, &ino3) == 0);
+        CHECK_EQ(ino3, i);
+    }
     CHECK(axfs2_volume_alloc_inode(&v3, AXFS2_INODE_FILE, &ino3) == -1);
 
     TEST_REPORT("axfs2/volume");

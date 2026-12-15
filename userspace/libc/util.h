@@ -31,6 +31,13 @@ static inline const char *ax_strerror(int e)
     case EINVAL: return "Invalid argument";
     case ENOSYS: return "Function not implemented";
     case ENOTEMPTY: return "Directory not empty";
+    case EXDEV: return "Invalid cross-device link";
+    case EROFS: return "Read-only file system";
+    case ENOSPC: return "No space left on device";
+    case ELOOP: return "Too many levels of symbolic links";
+    case EMFILE: return "Too many open files";
+    case EPIPE: return "Broken pipe";
+    case ESPIPE: return "Illegal seek";
     default: return "Unknown error";
     }
 }
@@ -38,7 +45,7 @@ static inline const char *ax_strerror(int e)
 /* Format a mode into the classic "-rwxr-xr-x" 10-char string. */
 static inline void ax_mode_str(unsigned int m, char out[11])
 {
-    out[0] = (m & S_IFDIR) ? 'd' : '-';
+    out[0] = S_ISLNK(m) ? 'l' : S_ISDIR(m) ? 'd' : S_ISFIFO(m) ? 'p' : '-';
     out[1] = (m & S_IRUSR) ? 'r' : '-';
     out[2] = (m & S_IWUSR) ? 'w' : '-';
     out[3] = (m & S_IXUSR) ? ((m & S_ISUID) ? 's' : 'x')

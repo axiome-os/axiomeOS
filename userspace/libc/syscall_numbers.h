@@ -130,7 +130,26 @@
 #define SYS_SET_TLS     81   /* set_thread_area(...)                */
 #define SYS_SETFG       82   /* sys_setfg(pid): tty foreground pid for Ctrl-C */
 
-#define __SYS_LAST        83   /* one past the highest number */
+/* ---- unix utilities batch (Batch 0: fs metadata + spawnve) ---- */
+#define SYS_RENAME      83   /* rename(oldpath, newpath) */
+#define SYS_LINK        84   /* link(oldpath, newpath) */
+#define SYS_SYMLINK     85   /* symlink(target, linkpath) */
+#define SYS_READLINK    86   /* readlink(path, buf, bufsz) -> bytes copied */
+#define SYS_ACCESS      87   /* access(path, mode): F_OK/R_OK/W_OK/X_OK */
+#define SYS_UTIME       88   /* utime(path, atime, mtime); -2=keep, -1=now */
+#define SYS_TRUNCATE    89   /* truncate(path, length) */
+#define SYS_STATFS      90   /* statfs(path, struct statfs *) */
+#define SYS_DUP         91   /* dup(oldfd) -> lowest free fd */
+#define SYS_LSTAT       92   /* lstat(path, struct stat *): no final follow */
+#define SYS_SPAWNVE     93   /* spawnve(path, argv[], envp[]) -> pid (0=search) */
+#define SYS_UPTIME      94   /* uptime() -> monotonic seconds since boot */
+#define SYS_GETPWUID    95   /* getpwuid(uid, namebuf, bufsz) -> name len/-1 */
+#define SYS_MEMINFO     96   /* meminfo(struct meminfo *): PMM totals */
+#define SYS_SETHOSTNAME 97   /* sethostname(name): admin only */
+#define SYS_MOUNTLIST   98   /* mountlist(struct mount_info *, max) -> count */
+#define SYS_SETTIME     99   /* settime(utc_seconds): admin only */
+
+#define __SYS_LAST       100   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

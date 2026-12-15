@@ -480,6 +480,7 @@ int axfs2_xattr_set(struct axfs2_volume *v, uint64_t root_block,
     if (!v || !name || (!value && value_len > 0) ||
         !axfs2_xattr_name_valid(name, name_len))
         return -1;
+    axfs2_volume_note_parent(v, root_block);
     /* Duplicate names are replaced: remove, then insert. */
     (void)axfs2_xattr_remove(v, root_block, name, name_len);
     uint64_t leaf_block = 0;
@@ -495,6 +496,7 @@ int axfs2_xattr_remove(struct axfs2_volume *v, uint64_t root_block,
 {
     if (!v || !name || !axfs2_xattr_name_valid(name, name_len))
         return -1;
+    axfs2_volume_note_parent(v, root_block);
     uint64_t leaf_block = 0;
     if (xattr_find_leaf_for(v, root_block, name, name_len,
                             &leaf_block) != 0)

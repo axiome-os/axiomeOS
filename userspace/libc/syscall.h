@@ -19,12 +19,20 @@ long ax_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6);
 #define O_CREAT   0x0100
 #define O_TRUNC   0x0200
 #define O_APPEND  0x0400
+#define O_CLOEXEC 0x40000
 
 #define DT_FILE   0
 #define DT_DIR    1
+#define DT_LNK    2
 
 #define S_IFREG 0x8000
 #define S_IFDIR 0x4000
+#define S_IFLNK 0xA000
+#define S_ISLNK(m) (((m) & 0xF000) == S_IFLNK)
+#define S_ISDIR(m) (((m) & 0xF000) == S_IFDIR)
+#define S_ISREG(m) (((m) & 0xF000) == S_IFREG)
+#define S_IFIFO 0x1000
+#define S_ISFIFO(m) (((m) & 0xF000) == S_IFIFO)
 
 #define FS_RAMFS 0
 #define FS_FAT32 1
@@ -35,11 +43,42 @@ struct vfs_dirent {
     char name[256];
 };
 
+/* Layout must match kernel/syscall.h struct stat exactly (Batch 0 ABI). */
 struct stat {
-    unsigned long long st_size;
+    unsigned long long st_dev;
+    unsigned long long st_ino;
     unsigned int st_mode;
     unsigned int st_nlink;
-    unsigned int st_ino;
+    unsigned int st_uid;
+    unsigned int st_gid;
+    unsigned long long st_size;
+    long long st_atime;
+    long long st_mtime;
+    long long st_ctime;
+};
+
+/* Layout must match kernel/syscall.h struct statfs exactly. */
+struct statfs {
+    unsigned long long f_bsize;
+    unsigned long long f_blocks;
+    unsigned long long f_bfree;
+    unsigned long long f_bavail;
+    unsigned long long f_files;
+    unsigned long long f_ffree;
+    unsigned int f_fsid;
+    char f_fstypename[16];
+};
+
+/* Layout must match kernel/syscall.h struct meminfo exactly. */
+struct meminfo {
+    unsigned long long total_bytes;
+    unsigned long long free_bytes;
+};
+
+/* Layout must match kernel/vfs.h struct mount_info exactly. */
+struct mount_info {
+    char mountpoint[64];
+    int fs_type;
 };
 
 /* struct user_desc, as used by set_thread_area (from <asm/ldt.h>).
@@ -73,7 +112,33 @@ int chdir(const char *path);
 int getcwd(char *buf, size_t size);
 int fstat(int fd, struct stat *st);
 int stat(const char *path, struct stat *st);
+int lstat(const char *path, struct stat *st);
+int statfs(const char *path, struct statfs *buf);
 int dup2(int oldfd, int newfd);
+int dup(int oldfd);
+int rename(const char *oldpath, const char *newpath);
+int link(const char *oldpath, const char *newpath);
+int symlink(const char *target, const char *linkpath);
+long readlink(const char *path, char *buf, size_t bufsz);
+#define F_OK 0
+#define R_OK 4
+#define W_OK 2
+#define X_OK 1
+int access(const char *path, int mode);
+/* atime/mtime: >= 0 sets that time, -1 = now, -2 = leave unchanged.
+   (POSIX utime(path, struct utimbuf *) lives in <utime.h>.) */
+int sys_utime(const char *path, long long atime, long long mtime);
+int truncate(const char *path, unsigned long long length);
+long sys_uptime(void);
+int sys_getpwuid(unsigned int uid, char *namebuf, size_t bufsz);
+int sys_meminfo(struct meminfo *mi);
+/* Spawn a child with a real argv/envp (PATH-search when path has no '/'
+   behaviour is: if path contains '/', exec it directly, else search
+   /, /bin, /Binaries like sys_spawn_cmd). Returns child pid or -1. */
+long sys_spawnve(const char *path, char *const argv[], char *const envp[]);
+int sys_sethostname(const char *name);
+int sys_mountlist(struct mount_info *out, int max);
+int sys_settime(unsigned long long utc_sec);
 int pipe(int fds[2]);
 int mount(int fstype, const char *mountpoint, int dev);
 int umount(const char *mountpoint);
@@ -88,7 +153,7 @@ long sys_waitpid(int pid, int *status);
 long sys_waitpid_nb(int pid, int *status);
 long sys_setfg(int pid); /* tty Ctrl-C foreground routing (0 = clear) */
 int sys_ps(void *buf, int max);
-void sys_exit(int code);
+void sys_exit(int code) __attribute__((noreturn));
 long sys_yield(void);
 
 /* ---- system power control (reboot / power-off) ---- */

@@ -156,13 +156,16 @@ static int dir_index_find_le(const uint8_t *idx_blk, uint8_t key)
 
 /* Compare the first record of a leaf block with
    (name, name_len). Returns <0, 0 or >0 as
-   dir_name_cmp does; returns 1 when the leaf is empty. */
+   dir_name_cmp does. An empty leaf has no first record: it
+   compares as less than any name, so the leaf search stops at
+   it (its key range still partitions the name space; treating
+   it as greater would misplace inserts into the previous leaf). */
 static int dir_leaf_first_cmp(const uint8_t *blk, const uint8_t *name,
                               uint16_t name_len)
 {
     uint32_t n = axfs2_dir_leaf_entry_count(blk);
     if (n == 0)
-        return 1;
+        return -1;
     uint8_t *rec = (uint8_t *)axfs2_dir_entry_at((uint8_t *)blk, 0);
     uint16_t nl = axfs2_dir_name_len(rec);
     return dir_name_cmp(rec + 2, nl, name, name_len);
@@ -490,6 +493,7 @@ int axfs2_dir_insert(struct axfs2_volume *v, uint64_t root_block,
 {
     if (!v || !name || !ino || !type || !axfs2_dir_name_valid(name, name_len))
         return -1;
+    axfs2_volume_note_parent(v, root_block);
     /* Duplicate names are rejected. */
     {
         uint32_t dino = 0;
@@ -511,6 +515,7 @@ int axfs2_dir_remove(struct axfs2_volume *v, uint64_t root_block,
 {
     if (!v || !name || !axfs2_dir_name_valid(name, name_len))
         return -1;
+    axfs2_volume_note_parent(v, root_block);
     uint64_t leaf_block = 0;
     if (dir_find_leaf_for(v, root_block, name, name_len,
                           &leaf_block) != 0)

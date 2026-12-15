@@ -65,4 +65,8 @@ int feof(FILE *stream);
 int ferror(FILE *stream);
 void clearerr(FILE *stream);
 
+/* Internal: flush both stdout buffers (printf + FILE paths).
+   Called by sys_exit/exit/crt0 before the raw exit syscall. */
+void ax_stdio_flush_all(void);
+
 #endif

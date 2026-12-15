@@ -9,7 +9,13 @@
 
 #define AXIOME_BOOT_MAGIC 0x41584F4D45ULL /* "AXOME" */
 #define AXBOOT_VERSION    1
-#define AXBOOT_MAX_MMAP   64
+/* Capacity of the converted memory map handed to the kernel. Real firmware
+   (AMI/MSI desktops and servers) routinely returns well over 64 raw UEFI
+   descriptors; after coalescing adjacent same-type ranges a few hundred can
+   still remain. 256 entries * 24 bytes (+ header) fits comfortably in the
+   reserved BOOTINFO pages below the kernel load address. Keep this in sync
+   with MAX_MMAP_ENTRIES in kernel/mmap.h, which stores the same map. */
+#define AXBOOT_MAX_MMAP   256
 
 /* Fixed physical address of struct axboot_info. Page-aligned, inside the
    kernel's early identity map so boot.S can read it before installing its

@@ -119,7 +119,11 @@ $(KERNEL_ELF): userspace include/bootsplash_assets.h
 USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	login su chmod chown vfs_test ipc_test proc_test driver_test net_test \
 	kill kxtload kxtunload syslogd oobe date burn forkt ping \
-	axterm evtest axinfo axlogin axoobe axdisplay-server
+	axterm evtest axinfo axlogin axoobe axdisplay-server \
+	pwd ps true false sleep test basename dirname rmdir clear nologin \
+	reboot poweroff hostname id env seq yes printf head tail wc grep \
+	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
+	find uptime free which timeout journal truncate
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
@@ -132,10 +136,16 @@ LIBC_CFLAGS := $(USER_BASE_CFLAGS)
 
 CRT0_OBJ := $(BUILD_DIR)/user_crt0.o
 
+# Header dependencies for userspace objects: without these, header-only
+# changes (syscall.h stat layout, util.h ax_strerror, errno.h additions)
+# silently leave stale objects linked into the ELFs.
+USER_HEADERS := $(wildcard userspace/libc/*.h userspace/*.h \
+	userspace/libaxw/*.h userspace/libaluminium/*.h)
+
 LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/stdlib.c userspace/libc/stdio.c \
 	userspace/libc/syscall.c userspace/libc/signal.c \
-	userspace/libc/time.c
+	userspace/libc/time.c userspace/libc/getopt.c userspace/libc/fnmatch.c
 LIBC_OBJS := $(patsubst userspace/libc/%.c, $(BUILD_DIR)/libc_%.o, $(LIBC_SRCS))
 LIBC_SL := userspace/libc.sl
 
@@ -159,15 +169,15 @@ USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 userspace: $(USER_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL)
 	@:
 
-$(BUILD_DIR)/user_crt0.o: userspace/libc/crt0.c
+$(BUILD_DIR)/user_crt0.o: userspace/libc/crt0.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/libc_%.o: userspace/libc/%.c
+$(BUILD_DIR)/libc_%.o: userspace/libc/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(LIBC_CFLAGS) -c $< -o $@
 
-$(LIB_AXW_OBJ): userspace/libaxw/axw-client.c
+$(LIB_AXW_OBJ): userspace/libaxw/axw-client.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -I userspace/libaxw -c $< -o $@
 
@@ -202,9 +212,9 @@ $(BUILD_DIR)/libaluminium_software.o: ports/aluminium/backends/software/aluminiu
 	@mkdir -p $(@D)
 	$(CC) $(LIBC_CFLAGS) $(ALUMINIUM_INC) -c $< -o $@
 
-$(LIB_ALUMINIUM_SL): $(LIB_ALUMINIUM_OBJS) userspace/libc.ld
+$(LIB_ALUMINIUM_SL): $(LIB_ALUMINIUM_OBJS) userspace/libaluminium.ld
 	@mkdir -p $(@D)
-	$(LD) -shared -T userspace/libc.ld --hash-style=sysv \
+	$(LD) -shared -T userspace/libaluminium.ld --hash-style=sysv \
 		-soname libaluminium.sl -z max-page-size=0x1000 -o $@ $(LIB_ALUMINIUM_OBJS)
 
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(LIB_AXW_OBJ)
@@ -212,7 +222,7 @@ userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start -o $@ $^
 
-$(BUILD_DIR)/%_user.o: userspace/%.c
+$(BUILD_DIR)/%_user.o: userspace/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -418,6 +428,7 @@ KERNEL_TESTS := \
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
 	$(BUILD_DIR)/tests/libc_stdlib_test \
+	$(BUILD_DIR)/tests/libc_util_test \
 	$(BUILD_DIR)/tests/libc_time_test \
 	$(BUILD_DIR)/tests/libc_stdio_test
 
@@ -542,6 +553,26 @@ $(BUILD_DIR)/tests/axfs2_xattr_test: tests/axfs2_xattr_test.c \
 		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
 		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
 
+# AXFS2 read-write patterns: inode slot reuse/free, inode_count
+# persistence at commit, transactional file write/truncate/remove.
+$(BUILD_DIR)/tests/axfs2_rw_test: tests/axfs2_rw_test.c \
+	fs/axfs2/core/transaction.c fs/axfs2/core/volume.c \
+	fs/axfs2/core/dir.c fs/axfs2/core/file.c \
+	fs/axfs2/core/extent_tree.c \
+	fs/axfs2/format/checksum.h fs/axfs2/format/endian.h \
+	fs/axfs2/format/layout.h fs/axfs2/format/superblock.h \
+	fs/axfs2/format/inode.h fs/axfs2/format/dir.h \
+	fs/axfs2/format/extent_index.h \
+	fs/axfs2/format/extent.h fs/axfs2/format/extent_leaf.h \
+	fs/axfs2/storage/block_io.h \
+	fs/axfs2/core/volume.h fs/axfs2/core/transaction.h \
+	fs/axfs2/core/dir_tree.h fs/axfs2/core/file.h \
+	fs/axfs2/core/extent_tree.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) \
+		-I$(REPO_ROOT)/fs/axfs2/format -I$(REPO_ROOT)/fs/axfs2/storage \
+		-I$(REPO_ROOT)/fs/axfs2/core -o $@ $^
+
 # AXFS2 transactions: begin/commit/abort and the superblock
 # transaction id as the commit point.
 $(BUILD_DIR)/tests/axfs2_transaction_test: tests/axfs2_transaction_test.c \
@@ -592,6 +623,18 @@ $(BUILD_DIR)/tests/libc_string_test: tests/libc_string_test.c \
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(LIBC_INC) -o $@ $^
 
+$(BUILD_DIR)/tests/libc_stdlib_test: tests/libc_stdlib_test.c \
+		userspace/libc/stdlib.c userspace/libc/string.c $(LIBC_STUBS)
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) $(LIBC_INC) -o $@ $^
+
+$(BUILD_DIR)/tests/libc_util_test: tests/libc_util_test.c \
+		userspace/libc/getopt.c userspace/libc/fnmatch.c \
+		userspace/libc/stdio.c userspace/libc/string.c \
+		userspace/libc/stdlib.c $(LIBC_STUBS)
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -U_FORTIFY_SOURCE -Wno-unused-function $(LIBC_INC) -o $@ $^
+
 $(BUILD_DIR)/tests/libc_time_test: tests/libc_time_test.c \
 		userspace/libc/time.c $(LIBC_STUBS)
 	@mkdir -p $(@D)
@@ -601,7 +644,7 @@ $(BUILD_DIR)/tests/libc_stdio_test: tests/libc_stdio_test.c \
 		userspace/libc/stdio.c userspace/libc/string.c \
 		userspace/libc/stdlib.c $(LIBC_STUBS)
 	@mkdir -p $(@D)
-	$(HOSTCC) $(TEST_CFLAGS) -Wno-unused-function $(LIBC_INC) -o $@ $^
+	$(HOSTCC) $(TEST_CFLAGS) -U_FORTIFY_SOURCE -Wno-unused-function -Wno-format-truncation -Wno-format-zero-length -Wno-format-overflow $(LIBC_INC) -o $@ $^
 
 test-hid: $(BUILD_DIR)/tests/hid_boot_test
 	$(BUILD_DIR)/tests/hid_boot_test

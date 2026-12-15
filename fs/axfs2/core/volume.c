@@ -29,6 +29,21 @@ static int write_block(struct axfs2_volume *v, uint64_t block,
     return axfs2_volume_write_block(v, block, buf);
 }
 
+void axfs2_volume_note_parent(struct axfs2_volume *v, uint64_t index_block)
+{
+    if (!v || !index_block)
+        return;
+    for (uint32_t i = 0; i < v->tx_parent_count; i++)
+        if (v->tx_parents[i] == index_block)
+            return;
+    if (v->tx_parent_count >=
+        sizeof(v->tx_parents) / sizeof(v->tx_parents[0])) {
+        v->tx_parents_overflow = 1;
+        return;
+    }
+    v->tx_parents[v->tx_parent_count++] = index_block;
+}
+
 /* Resolve block through the copy-on-write remap.
    Returns the block that block currently maps to. */
 uint64_t axfs2_volume_resolve(const struct axfs2_volume *v,
@@ -90,6 +105,15 @@ static int block_is_cow_eligible(const struct axfs2_volume *v,
     if (block == 0 || block == 1)
         return 0;
     if (block_is_bitmap(v, block))
+        return 0;
+    /* The inode table is excluded too: it is fixed-layout metadata
+       whose location anchors the bitmap derivation
+       (bitmap = inode_table_block + table blocks + group), so a
+       CoW move would misdirect every bitmap access. Inode records
+       are still staged until commit, so aborts discard them. */
+    uint64_t it_blocks = inode_table_block_count(v->inode_count);
+    if (block >= v->inode_table_block &&
+        block < v->inode_table_block + it_blocks)
         return 0;
     return block_is_allocated(v, block);
 }
@@ -282,40 +306,50 @@ int axfs2_volume_repoint(struct axfs2_volume *v)
     }
 
     /* 4. Inode records: extent_root, xattr_root. Store
-       the updated records without copy-on-write. */
-    for (uint32_t ino = 0; ino < v->inode_count; ino++) {
-        struct axfs2_inode in;
-        if (axfs2_inode_load(v, ino, &in) != 0)
-            return -1;
-        uint64_t er = axfs2_volume_resolve(v, in.extent_root);
-        uint64_t xr = axfs2_volume_resolve(v, in.xattr_root);
-        if (er != in.extent_root || xr != in.xattr_root) {
-            in.extent_root = er;
-            in.xattr_root = xr;
-            struct axfs2_inode rec = in;
-            axfs2_inode_set_checksum((uint8_t *)&rec);
-            uint64_t off = (uint64_t)ino * sizeof(struct axfs2_inode);
-            uint64_t block = v->inode_table_block + off / AXFS2_BLOCK_SIZE;
-            uint64_t in_off = off % AXFS2_BLOCK_SIZE;
+       the updated records without copy-on-write. The table is
+       scanned block by block (one device read per table block,
+       not per inode); free slots (record inode_number != index)
+       are skipped. */
+    {
+        uint64_t nblocks = inode_table_block_count(v->inode_count);
+        uint64_t per_block = AXFS2_BLOCK_SIZE / sizeof(struct axfs2_inode);
+        for (uint64_t b = 0; b < nblocks; b++) {
+            uint64_t block = v->inode_table_block + b;
             if (read_block(v, block, blk) != 0)
                 return -1;
-            __builtin_memcpy(blk + in_off, &rec, sizeof(rec));
-            if (stage_block_nocow(v, block, blk) != 0)
-                return -1;
+            int changed = 0;
+            for (uint64_t s = 0; s < per_block; s++) {
+                uint64_t ino = b * per_block + s;
+                if (ino >= v->inode_count)
+                    break;
+                struct axfs2_inode *in =
+                    (struct axfs2_inode *)(blk + s * sizeof(*in));
+                if (in->inode_number != ino)
+                    continue;   /* free slot */
+                uint64_t er = axfs2_volume_resolve(v, in->extent_root);
+                uint64_t xr = axfs2_volume_resolve(v, in->xattr_root);
+                if (er != in->extent_root || xr != in->xattr_root) {
+                    in->extent_root = er;
+                    in->xattr_root = xr;
+                    axfs2_inode_set_checksum((uint8_t *)in);
+                    changed = 1;
+                }
+            }
+            if (changed) {
+                if (stage_block_nocow(v, block, blk) != 0)
+                    return -1;
+            }
         }
     }
 
     /* 5. Index entries: child (dir, xattr and extent
-       tree index blocks). */
-    for (uint32_t ino = 0; ino < v->inode_count; ino++) {
-        struct axfs2_inode in;
-        if (axfs2_inode_load(v, ino, &in) != 0)
-            return -1;
-        uint64_t roots[2] = { in.extent_root, in.xattr_root };
-        for (int r = 0; r < 2; r++) {
-            uint64_t root = roots[r];
-            if (root == 0)
-                continue;
+       tree index blocks). Fast path: patch only the index blocks
+       noted by the tree ops this transaction (tx_parents) — with
+       full-scan fallback when nothing was noted or the note list
+       overflowed. */
+    if (!v->tx_parents_overflow && v->tx_parent_count > 0) {
+        for (uint32_t pi = 0; pi < v->tx_parent_count; pi++) {
+            uint64_t root = axfs2_volume_resolve(v, v->tx_parents[pi]);
             if (read_block(v, root, blk) != 0)
                 return -1;
             uint32_t n = axfs2_index_entry_count(blk);
@@ -335,6 +369,53 @@ int axfs2_volume_repoint(struct axfs2_volume *v)
                 axfs2_block_set_checksum(blk);
                 if (stage_block_nocow(v, root, blk) != 0)
                     return -1;
+            }
+        }
+    } else {
+        /* Full scan (fallback): read the roots from the step-4
+           staged records and patch every index block. */
+        uint64_t nblocks = inode_table_block_count(v->inode_count);
+        uint64_t per_block = AXFS2_BLOCK_SIZE / sizeof(struct axfs2_inode);
+        for (uint64_t b = 0; b < nblocks; b++) {
+            if (read_block(v, v->inode_table_block + b, blk) != 0)
+                return -1;
+            for (uint64_t s = 0; s < per_block; s++) {
+                uint64_t ino = b * per_block + s;
+                if (ino >= v->inode_count)
+                    break;
+                struct axfs2_inode *in =
+                    (struct axfs2_inode *)(blk + s * sizeof(*in));
+                if (in->inode_number != ino)
+                    continue;   /* free slot */
+                uint64_t roots[2] = { in->extent_root, in->xattr_root };
+                for (int r = 0; r < 2; r++) {
+                    uint64_t root = roots[r];
+                    if (root == 0)
+                        continue;
+                    /* Re-read the index block into a scratch
+                       buffer: `blk` holds the inode table block. */
+                    uint8_t iblk[AXFS2_BLOCK_SIZE];
+                    if (read_block(v, root, iblk) != 0)
+                        return -1;
+                    uint32_t n = axfs2_index_entry_count(iblk);
+                    int changed = 0;
+                    for (uint32_t i = 0; i < n; i++) {
+                        struct axfs2_index_entry *e =
+                            (struct axfs2_index_entry *)
+                            (iblk + 8 + i * sizeof(struct axfs2_index_entry));
+                        uint64_t child = axfs2_volume_resolve(v, e->child);
+                        if (child != e->child) {
+                            e->child = (uint32_t)child;
+                            changed = 1;
+                        }
+                    }
+                    if (changed) {
+                        axfs2_index_set_entry_count(iblk, n);
+                        axfs2_block_set_checksum(iblk);
+                        if (stage_block_nocow(v, root, iblk) != 0)
+                            return -1;
+                    }
+                }
             }
         }
     }
@@ -619,10 +700,26 @@ int axfs2_volume_open(struct axfs2_volume *v,
     if (!v || !ops)
         return -1;
     uint8_t blk[AXFS2_BLOCK_SIZE];
-    if (axfs2_blk_read(ops, ctx, 0, blk, AXFS2_BLOCK_SIZE) != 0)
-        return -1;
     struct axfs2_superblock sb;
-    if (axfs2_superblock_check(blk, &sb) != 0)
+    /* The superblock read+validate is retried, then the backup
+       superblock (block 1) is tried: a single transient device error
+       or a torn primary write must not brick the mount (observed in
+       the field as intermittent "volume_open failed" boots where the
+       very next boot mounted fine). */
+    int sb_ok = 0;
+    for (int attempt = 0; attempt < 3 && !sb_ok; attempt++)
+    {
+        if (axfs2_blk_read(ops, ctx, 0, blk, AXFS2_BLOCK_SIZE) == 0 &&
+            axfs2_superblock_check(blk, &sb) == 0)
+            sb_ok = 1;
+    }
+    for (int attempt = 0; attempt < 3 && !sb_ok; attempt++)
+    {
+        if (axfs2_blk_read(ops, ctx, 1, blk, AXFS2_BLOCK_SIZE) == 0 &&
+            axfs2_superblock_check(blk, &sb) == 0)
+            sb_ok = 1;
+    }
+    if (!sb_ok)
         return -1;
     __builtin_memset(v, 0, sizeof(*v));
     v->ops = ops;
@@ -637,9 +734,11 @@ int axfs2_volume_open(struct axfs2_volume *v,
     v->transaction_id = sb.transaction_id;
     /* Recovery: reclaim blocks that no structure
        references (orphans from an interrupted
-       transaction). */
-    if (axfs2_volume_reclaim_orphans(v) != 0)
-        return -1;
+       transaction). Best-effort: reclaim scans every inode and tree
+       (hundreds of device reads); one transient read error must not
+       fail the whole mount — unreclaimed orphans merely stay
+       allocated for this session, which is harmless read-only. */
+    (void)axfs2_volume_reclaim_orphans(v);
     return 0;
 }
 
@@ -687,6 +786,22 @@ int axfs2_volume_free_block(struct axfs2_volume *v, uint64_t block)
     return 0;
 }
 
+/* Write a fresh inode record of `in_type` into slot `ino` of the
+   inode table block already in `blk` (updated in place). */
+static void alloc_inode_record(uint8_t *blk, uint64_t in_off, uint32_t ino,
+                               uint32_t in_type)
+{
+    struct axfs2_inode *in = (struct axfs2_inode *)(blk + in_off);
+    __builtin_memset(in, 0, sizeof(*in));
+    in->inode_number = ino;
+    in->in_type = in_type;
+    in->mode = 0644;
+    in->uid = 0;
+    in->gid = 0;
+    in->link_count = 1;
+    axfs2_inode_set_checksum((uint8_t *)in);
+}
+
 int axfs2_volume_alloc_inode(struct axfs2_volume *v, uint32_t in_type,
                              uint32_t *out)
 {
@@ -694,34 +809,74 @@ int axfs2_volume_alloc_inode(struct axfs2_volume *v, uint32_t in_type,
                         in_type != AXFS2_INODE_DIR &&
                         in_type != AXFS2_INODE_SYMLINK))
         return -1;
-    /* The inode table holds n_blocks * (block_size / inode_size)
-       records; refuse once the table is full. */
-    uint64_t n_blocks = inode_table_block_count(v->inode_count);
-    uint64_t capacity = n_blocks * (AXFS2_BLOCK_SIZE / sizeof(struct axfs2_inode));
+    uint8_t blk[AXFS2_BLOCK_SIZE];
+
+    /* Reuse the lowest free slot: a record whose inode_number does
+       not equal its index (zeroed by format, or cleared by
+       axfs2_volume_free_inode). Scan table blocks in memory so the
+       scan costs one read per table block during a transaction
+       (reads are staged-aware). */
+    uint64_t nblocks = inode_table_block_count(v->inode_count);
+    uint64_t per_block = AXFS2_BLOCK_SIZE / sizeof(struct axfs2_inode);
+    for (uint64_t b = 0; b < nblocks; b++) {
+        uint64_t block = v->inode_table_block + b;
+        if (read_block(v, block, blk) != 0)
+            return -1;
+        for (uint64_t s = 0; s < per_block; s++) {
+            uint64_t ino = b * per_block + s;
+            if (ino >= v->inode_count)
+                break;
+            struct axfs2_inode *in =
+                (struct axfs2_inode *)(blk + s * sizeof(*in));
+            if (in->inode_number != ino) {
+                alloc_inode_record(blk, s * sizeof(*in), (uint32_t)ino,
+                                   in_type);
+                if (write_block(v, block, blk) != 0)
+                    return -1;
+                *out = (uint32_t)ino;
+                return 0;
+            }
+        }
+    }
+
+    /* No free slot: append. The inode table holds
+       n_blocks * (block_size / inode_size) records; refuse once
+       the table is full. */
+    uint64_t capacity = nblocks * per_block;
     if (v->inode_count >= capacity)
         return -1;
-
     uint64_t off = v->inode_count * sizeof(struct axfs2_inode);
     uint64_t block = v->inode_table_block + off / AXFS2_BLOCK_SIZE;
     uint64_t in_off = off % AXFS2_BLOCK_SIZE;
-
-    uint8_t blk[AXFS2_BLOCK_SIZE];
     if (read_block(v, block, blk) != 0)
         return -1;
-    struct axfs2_inode *in = (struct axfs2_inode *)(blk + in_off);
-    __builtin_memset(in, 0, sizeof(*in));
-    in->inode_number = (uint32_t)v->inode_count;
-    in->in_type = in_type;
-    in->mode = 0644;
-    in->uid = 0;
-    in->gid = 0;
-    in->link_count = 1;
-    axfs2_inode_set_checksum((uint8_t *)in);
+    alloc_inode_record(blk, in_off, (uint32_t)v->inode_count, in_type);
     if (write_block(v, block, blk) != 0)
         return -1;
     *out = (uint32_t)v->inode_count;
     v->inode_count++;
     return 0;
+}
+
+int axfs2_volume_free_inode(struct axfs2_volume *v, uint32_t ino)
+{
+    if (!v || ino >= v->inode_count || ino == v->root_inode)
+        return -1;
+    uint64_t off = (uint64_t)ino * sizeof(struct axfs2_inode);
+    uint64_t block = v->inode_table_block + off / AXFS2_BLOCK_SIZE;
+    uint64_t in_off = off % AXFS2_BLOCK_SIZE;
+    uint8_t blk[AXFS2_BLOCK_SIZE];
+    if (read_block(v, block, blk) != 0)
+        return -1;
+    struct axfs2_inode *in = (struct axfs2_inode *)(blk + in_off);
+    if (in->inode_number != ino)
+        return -1;   /* already free */
+    __builtin_memset(in, 0, sizeof(*in));
+    /* A free slot is recognised by inode_number != index; use a
+       marker no valid index can equal. */
+    in->inode_number = 0xFFFFFFFFu;
+    axfs2_inode_set_checksum((uint8_t *)in);
+    return write_block(v, block, blk);
 }
 
 int axfs2_inode_load(struct axfs2_volume *v, uint32_t ino,

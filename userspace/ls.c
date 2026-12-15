@@ -121,7 +121,7 @@ static int list_dir(const char *path, const struct opts *o)
             char full[512];
             ax_join_path(path, nm, full, sizeof(full));
             struct stat sb;
-            if (stat(full, &sb) < 0)
+            if (lstat(full, &sb) < 0)
             {
                 fprintf(stderr, "ls: cannot access '%s': %s\n",
                         full, ax_strerror(errno));
@@ -130,8 +130,19 @@ static int list_dir(const char *path, const struct opts *o)
             }
             char m[11];
             ax_mode_str(sb.st_mode, m);
-            printf("%s %3d %8llu %s\n", m, sb.st_nlink,
+            printf("%s %3d %8llu %s", m, sb.st_nlink,
                    (unsigned long long)sb.st_size, nm);
+            if (S_ISLNK(sb.st_mode))
+            {
+                char tgt[256];
+                long tn = readlink(full, tgt, sizeof(tgt) - 1);
+                if (tn > 0)
+                {
+                    tgt[tn < (long)sizeof(tgt) - 1 ? tn : (long)sizeof(tgt) - 1] = 0;
+                    printf(" -> %s", tgt);
+                }
+            }
+            putchar('\n');
         }
         else
         {
@@ -172,10 +183,24 @@ static int show_one(const char *path, const struct opts *o)
     {
         if (o->longfmt)
         {
+            struct stat lb;
+            if (lstat(path, &lb) == 0)
+                sb = lb;
             char m[11];
             ax_mode_str(sb.st_mode, m);
-            printf("%s %3d %8llu %s\n", m, sb.st_nlink,
+            printf("%s %3d %8llu %s", m, sb.st_nlink,
                    (unsigned long long)sb.st_size, path);
+            if (S_ISLNK(sb.st_mode))
+            {
+                char tgt[256];
+                long tn = readlink(path, tgt, sizeof(tgt) - 1);
+                if (tn > 0)
+                {
+                    tgt[tn < (long)sizeof(tgt) - 1 ? tn : (long)sizeof(tgt) - 1] = 0;
+                    printf(" -> %s", tgt);
+                }
+            }
+            putchar('\n');
         }
         else
         {
