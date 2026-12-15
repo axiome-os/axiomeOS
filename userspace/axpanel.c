@@ -73,7 +73,7 @@ static void scan_apps(void)
 
 static int menu_height(void)
 {
-    int rows = 4 + g_napps;
+    int rows = 5 + g_napps;
     return MENU_TOP + 8 + rows * FONT_HEIGHT + 4;
 }
 
@@ -132,6 +132,8 @@ static void spawn_prog(const char *prog)
     sys_spawn_cmd(cmd, strlen(cmd));
 }
 
+static void panel_paint(void);
+
 /* Reallocate the panel buffer to w x h and re-attach. */
 static void panel_resize(int w, int h)
 {
@@ -162,9 +164,6 @@ static void panel_resize(int w, int h)
     }
     old_buf = g_buf;
     old_shmid = g_shmid;
-    axw_surface_attach(g_surf, new_buf, 0, 0);
-    axw_surface_damage(g_surf, 0, 0, w, h);
-    axw_surface_commit(g_surf);
     g_buf = new_buf;
     g_shmid = new_shmid;
     g_fb.w = (uint32_t)w;
@@ -173,14 +172,20 @@ static void panel_resize(int w, int h)
     g_fb.size = (uint64_t)w * (uint64_t)h * 4u;
     g_fb.px = (uint32_t *)map;
     g_fb.handle = new_buf->id;
+    /* Paint BEFORE attaching so opening the menu never composites the
+       zeroed buffer. */
+    panel_paint();
+    axw_surface_attach(g_surf, new_buf, 0, 0);
+    axw_surface_damage(g_surf, 0, 0, w, h);
+    axw_surface_commit(g_surf);
     if (old_buf)
         axw_buffer_destroy(old_buf);
     if (old_shmid > 0)
         shm_destroy(old_shmid);
-    g_need_draw = 1;
+    g_need_draw = 0;
 }
 
-static void panel_draw(void)
+static void panel_paint(void)
 {
     long now = (long)time(0);
     char clock[32];
@@ -213,6 +218,8 @@ static void panel_draw(void)
                    P_PROMPT, P_MENU);
         axgui_text(&g_fb, "P Power off", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
                    P_CLOSE, P_MENU);
+        axgui_text(&g_fb, "L Log out", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+                   P_PROMPT, P_MENU);
         for (i = 0; i < g_napps; i++)
         {
             char entry[80];
@@ -221,6 +228,11 @@ static void panel_draw(void)
                        P_FG, P_MENU);
         }
     }
+}
+
+static void panel_draw(void)
+{
+    panel_paint();
     axw_surface_damage(g_surf, 0, 0, (int)g_fb.w, (int)g_fb.h);
     axw_surface_commit(g_surf);
     g_need_draw = 0;
@@ -280,6 +292,12 @@ static void panel_click(int x, int y)
         {
             panel_set_menu(0);
             sys_poweroff();
+            return;
+        }
+        if (idx == row++)
+        {
+            panel_set_menu(0);
+            axw_panel_logout(g_surf);
             return;
         }
         for (int i = 0; i < g_napps; i++)

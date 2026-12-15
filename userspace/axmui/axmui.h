@@ -1627,6 +1627,20 @@ static void axmui_window_set_fullscreen(axmui_window_t *win, int on){
 }
 static void axmui_window_on_key(axmui_window_t *win, axmui_key_callback_t cb, void *ud){ if(win){ win->on_key=cb; win->on_key_data=ud; } }
 
+/* Paint the whole window into the current framebuffer WITHOUT talking
+   to the server. Resize/initial-attach paint into the NEW buffer first
+   and attach afterwards, so the server never composites a zeroed
+   buffer (the black flash/bar on every resize). */
+static void axmui_window_paint(axmui_window_t *win){
+    if(!win||!win->root) return;
+    axmui_compute_styles(win->root, &win->sheet);
+    axmui_layout(win->root, win->fb.w, win->fb.h);
+    uint32_t clear = 0x0F1722u;
+    if(win->root->style.bg!=0xFFFFFFFFu) clear=win->root->style.bg;
+    axmui_fill_rect(&win->fb, 0,0, win->fb.w, win->fb.h, clear);
+    axmui_render_node(&win->fb, win->root);
+}
+
 /* attach to axw display server surface; returns when window closed */
 static int axmui_window_attach_axw(axmui_window_t *win,
                                    struct axw_display *disp,
@@ -1657,7 +1671,6 @@ static int axmui_window_attach_axw(axmui_window_t *win,
     win->buf = axw_shm_create_pool(shm, win->shmid, (uint32_t)w, (uint32_t)h,
                                    AXW_FORMAT_XRGB8888);
     if(!win->buf) { shm_destroy(win->shmid); axw_surface_destroy(win->surf); win->surf = 0; return -1; }
-    axw_surface_attach(win->surf, win->buf, 0, 0);
 
     win->fb.fd = -1;
     win->fb.w = (uint32_t)w;
@@ -1669,20 +1682,19 @@ static int axmui_window_attach_axw(axmui_window_t *win,
 
     win->root->w = w;
     win->root->h = h;
+    /* Paint BEFORE attaching: the first buffer the server composites is
+       already rendered (no zeroed-buffer flash at window creation). */
+    axmui_window_paint(win);
+    axw_surface_attach(win->surf, win->buf, 0, 0);
+    axw_surface_damage(win->surf, 0, 0, w, h);
+    axw_surface_commit(win->surf);
     return 0;
 }
 
 /* render + commit */
 static void axmui_window_render(axmui_window_t *win){
     if(!win||!win->root) return;
-    /* compute styles for current pseudo states */
-    axmui_compute_styles(win->root, &win->sheet);
-    axmui_layout(win->root, win->fb.w, win->fb.h);
-    /* clear FB with window bg */
-    uint32_t clear = 0x0F1722u;
-    if(win->root->style.bg!=0xFFFFFFFFu) clear=win->root->style.bg;
-    axmui_fill_rect(&win->fb, 0,0, win->fb.w, win->fb.h, clear);
-    axmui_render_node(&win->fb, win->root);
+    axmui_window_paint(win);
     /* commit surface to compositor */
     axw_surface_damage(win->surf, 0, 0, win->fb.w, win->fb.h);
     axw_surface_commit(win->surf);
@@ -1766,7 +1778,6 @@ static void axmui_window_resize(axmui_window_t *win, int w, int h)
     if(!new_buf){ shm_destroy(new_shmid); return; }
     old_buf = win->buf;
     old_shmid = win->shmid;
-    axw_surface_attach(win->surf, new_buf, 0, 0);
     win->buf = new_buf;
     win->shmid = new_shmid;
     win->buf_map = map;
@@ -1778,13 +1789,45 @@ static void axmui_window_resize(axmui_window_t *win, int w, int h)
     win->fb.handle = new_buf->id;
     win->root->w = w;
     win->root->h = h;
+    /* Paint the new buffer BEFORE attaching it, then attach+commit:
+       the server's first composite of this buffer already has pixels
+       (attaching the zeroed buffer first flashed black on resize). */
+    axmui_window_paint(win);
+    axw_surface_attach(win->surf, new_buf, 0, 0);
+    axw_surface_damage(win->surf, 0, 0, w, h);
+    axw_surface_commit(win->surf);
     if(old_buf) axw_buffer_destroy(old_buf);
     if(old_shmid>0) shm_destroy(old_shmid);
-    win->needs_render = 1;
+    /* Already painted+committed at the new size. */
+    win->needs_render = 0;
 }
 
 static axmui_window_t *g_axw_win = 0;
 static uint32_t g_axw_prev_btn = 0;
+
+/* Can a hover change on this node (or an ancestor) alter pixels?
+   Buttons/inputs brighten on :hover/active in the UA defaults, and
+   sheet :hover rules may match. Label/text/background nodes have no
+   hover rendering, so moving across them must not cost a full
+   fullscreen repaint (login/OOBE cursor lag). */
+static int axmui_node_hover_visual(axmui_window_t *win, axmui_view_t *node)
+{
+    axmui_view_t *p;
+    int i;
+    if(!win || !node) return 0;
+    for(p = node; p; p = p->parent)
+    {
+        if(axmui_str_case_eq(p->tag,"button") || axmui_str_case_eq(p->tag,"input"))
+            return 1;
+        for(i = 0; i < win->sheet.nrules; i++)
+        {
+            struct axmui_rule *r = &win->sheet.rules[i];
+            if(r->pseudo == 1 && axmui_match_selector(p, r->selector))
+                return 1;
+        }
+    }
+    return 0;
+}
 
 static int axw_axmui_event_handler(struct axw_display *d,
                                    uint32_t sender_id,
@@ -1833,11 +1876,17 @@ static int axw_axmui_event_handler(struct axw_display *d,
             uint32_t prev_btn = g_axw_prev_btn;
             axmui_handle_mouse(win, x, y, btn, &g_axw_prev_btn);
             /* Full re-render (layout + paint of the whole window) only
-               when visual state actually changed; plain motion across a
-               static area must not cost a frame — that was the laggy
-               cursor on fullscreen login/OOBE screens. */
-            if (win->hovered != prev_hover || win->active != prev_active ||
-                g_axw_prev_btn != prev_btn)
+               when something VISUAL changed: a button press/release, or
+               hover/active moving onto/off a node that actually has
+               hover rendering. Crossing labels/backgrounds between
+               nodes changed win->hovered constantly and cost a full
+               1280x800 repaint per step (login/OOBE cursor lag). */
+            if (g_axw_prev_btn != prev_btn ||
+                ((win->hovered != prev_hover || win->active != prev_active) &&
+                 (axmui_node_hover_visual(win, prev_hover) ||
+                  axmui_node_hover_visual(win, win->hovered) ||
+                  axmui_node_hover_visual(win, prev_active) ||
+                  axmui_node_hover_visual(win, win->active))))
                 win->needs_render = 1;
         }
         return 0;
