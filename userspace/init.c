@@ -30,7 +30,7 @@
 #define DEP_LEN     128
 #define LOG_LINE    320
 
-#define INIT_LOG    "/boot/init.log"
+#define INIT_LOG    "/var/log/axiome-init.log"
 #define INIT_CONF   "/etc/axiome-init.conf"
 
 /* Restart policy for a unit. */
@@ -498,9 +498,8 @@ int main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
-    /* Log to the FAT32 ESP (/boot): persists across reboots and is readable
-       from any PC. The axfs2 root is read-only, so /var/log writes were
-       silently dropped (-EBADF) before this moved. */
+    /* Log persists across reboots and is readable
+       from any PC. */
     g_logfd = open(INIT_LOG, O_WRONLY | O_CREAT | O_APPEND);
     if (g_logfd < 0)
         log_evt("init", "could not open log file; console only");
