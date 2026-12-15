@@ -221,6 +221,7 @@ struct axmui_window {
     axmui_view_t *active;
     int needs_layout;
     int needs_render;
+    int closed; /* compositor asked us to exit (AXW_SURFACE_CLOSE) */
     char title[48];
     /* pool: simple bump allocator for nodes (no per-node malloc churn) */
     struct axmui_node pool[AXMUI_MAX_NODES];
@@ -1638,6 +1639,8 @@ static int axmui_window_attach_axw(axmui_window_t *win,
     win->surf = axw_compositor_create_surface(comp);
     if(!win->surf) { shm_destroy(win->shmid); return -1; }
     axw_surface_attach(win->surf, win->buf, 0, 0);
+    if (win->title[0])
+        axw_surface_set_title(win->surf, win->title);
     win->surf_id = axw_surface_id(win->surf);
 
     win->fb.fd = -1;
@@ -1743,7 +1746,20 @@ static int axw_axmui_event_handler(struct axw_display *d,
        Only process events addressed to our own surface. */
     if(sender_id != win->surf_id) return 0;
 
-    if(opcode == AXW_POINTER_MOTION || opcode == AXW_POINTER_BUTTON)
+    if(opcode == AXW_SURFACE_CLOSE)
+    {
+        win->closed = 1; /* axmui_app_run loop polls this */
+        return 0;
+    }
+    if(opcode == AXW_POINTER_LEAVE)
+    {
+        axmui_clear_pseudo(win->root);
+        win->hovered=0; win->active=0;
+        win->needs_render = 1;
+        return 0;
+    }
+
+    if(opcode == AXW_POINTER_MOTION || opcode == AXW_POINTER_BUTTON || opcode == AXW_POINTER_ENTER)
     {
         if(nargs < 3) return 0;
         int32_t x = (int32_t)(args[1] & 0xFFFFu);
@@ -1863,7 +1879,7 @@ static int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *pr
     /* initial render */
     axmui_window_render(win);
 
-    while(app->running){
+    while(app->running && !win->closed){
         int n = axw_dispatch(disp);
         (void)n;
         /* re-render if dirty */
@@ -1875,6 +1891,8 @@ static int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *pr
     }
 
     /* Cleanup */
+    if(win->surf) axw_surface_destroy(win->surf);
+    if(win->buf) axw_buffer_destroy(win->buf);
     shm_destroy(win->shmid);
     axw_display_destroy(disp);
     close(fd);

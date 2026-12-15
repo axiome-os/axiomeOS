@@ -166,6 +166,10 @@ static int g_drag_idx = -1;     /* index into g_surfaces being dragged */
 /* ---- render flag: set by protocol handlers, cleared after render ---- */
 static int g_need_render = 0;
 
+/* Title handed to spawn_client_now, applied to the next surface created
+   by that client (the client may later override it via SET_TITLE). */
+static char g_pending_title[48];
+
 /* ---- spawn tracking: prevent auto-spawn storm while a process starts up ---- */
 static int g_spawn_pending = 0;     /* 1 = a spawn is in flight, awaiting attach */
 static long g_spawn_pending_since = 0;
@@ -237,6 +241,8 @@ static struct surface *surface_alloc(uint32_t id, long pid)
     return 0;
 }
 
+static int g_hover_idx = -1; /* surface slot under cursor, for enter/leave */
+
 static void surface_free(struct surface *s)
 {
     if (!s) return;
@@ -247,6 +253,8 @@ static void surface_free(struct surface *s)
         g_focus_idx = -1;
     if (g_drag_idx >= 0 && &g_surfaces[g_drag_idx] == s)
         g_drag_idx = -1;
+    if (g_hover_idx >= 0 && &g_surfaces[g_hover_idx] == s)
+        g_hover_idx = -1;
 }
 
 static void surface_focus(int idx)
@@ -330,8 +338,17 @@ static struct buffer *buffer_alloc(uint32_t id, long shmid,
 static void buffer_free(struct buffer *b)
 {
     if (!b) return;
+    /* Detach any surface still pointing at this buffer, then drop the
+       server's shm reference (shm_destroy is refcounted in the kernel:
+       the client's own mapping keeps the frames alive). */
+    for (int i = 0; i < MAX_SURFACES; i++)
+        if (g_surfaces[i].used && g_surfaces[i].buffer_id == b->id)
+            g_surfaces[i].buffer_id = 0;
+    if (b->shmid > 0)
+        shm_destroy(b->shmid);
     b->used = 0;
     b->map = 0;
+    b->shmid = 0;
 }
 
 /* ---- cursor snapshot/restore ---- */
@@ -457,6 +474,12 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         s = surface_alloc(surface_id, -1);
         if (!s)
             return;
+        if (g_pending_title[0])
+        {
+            strncpy(s->title, g_pending_title, sizeof(s->title) - 1);
+            s->title[sizeof(s->title) - 1] = 0;
+            g_pending_title[0] = 0;
+        }
     }
     struct buffer *b = buffer_find(buffer_id);
     if (!b)
@@ -548,6 +571,42 @@ static void handle_surface_destroy(uint32_t sender_id)
     struct surface *s = surface_find(sender_id);
     if (s)
         surface_free(s);
+    g_need_render = 1;
+}
+
+static void handle_set_title(uint32_t sender_id, const uint32_t *args, int nargs)
+{
+    struct surface *s = surface_find(sender_id);
+    int i, o = 0;
+    if (!s || nargs < 1)
+        return;
+    for (i = 1; i < nargs && o < (int)sizeof(s->title) - 1; i++)
+    {
+        uint32_t w = args[i];
+        int k;
+        for (k = 0; k < 4 && o < (int)sizeof(s->title) - 1; k++)
+        {
+            char c = (char)((w >> (8 * k)) & 0xFFu);
+            if (!c)
+            {
+                s->title[o] = 0;
+                s->frame_dirty = 1;
+                g_need_render = 1;
+                return;
+            }
+            s->title[o++] = c;
+        }
+    }
+    s->title[o] = 0;
+    s->frame_dirty = 1;
+    g_need_render = 1;
+}
+
+static void handle_buffer_destroy(uint32_t sender_id)
+{
+    struct buffer *b = buffer_find(sender_id);
+    if (b)
+        buffer_free(b);
     g_need_render = 1;
 }
 
@@ -869,7 +928,11 @@ static int spawn_client_now(const char *title, const char *prog,
     g_last_spawn = (long)time(0);
     g_spawn_pending = 1;
     g_spawn_pending_since = g_last_spawn;
-    (void)title;
+    if (title && title[0])
+    {
+        strncpy(g_pending_title, title, sizeof(g_pending_title) - 1);
+        g_pending_title[sizeof(g_pending_title) - 1] = 0;
+    }
     return 1;
 }
 
@@ -971,8 +1034,11 @@ static int handle_click(int x, int y, long now)
                 y >= s->y + 3 && y < s->y + TITLEBAR - 3);
     if (xbtn)
     {
+        /* Ask the client to exit itself (distinct close event, not the
+           destroy request opcode clients send us). If it ignores us,
+           the dead-client reaper reclaims the slot. */
         uint32_t args[1] = { s->id };
-        axw_send_event(s->id, AXW_SURFACE_DESTROY, args, 1);
+        axw_send_event(s->id, AXW_SURFACE_CLOSE, args, 1);
         surface_free(s);
         g_need_render = 1;
         return 1;
@@ -1147,6 +1213,12 @@ int main(int argc, char **argv)
                     case AXW_SURFACE_DESTROY:
                         handle_surface_destroy(hdr.sender_id);
                         break;
+                    case AXW_SURFACE_SET_TITLE:
+                        handle_set_title(hdr.sender_id, args, nargs);
+                        break;
+                    case AXW_BUFFER_DESTROY:
+                        handle_buffer_destroy(hdr.sender_id);
+                        break;
                     default:
                         break;
                 }
@@ -1182,6 +1254,28 @@ int main(int argc, char **argv)
                     /* Hit-test surface under cursor for input dispatch. */
                     int hit_si = surface_find_at(g_cursor_x, g_cursor_y);
                     struct surface *hit = (hit_si >= 0) ? &g_surfaces[hit_si] : 0;
+
+                    /* Pointer enter/leave transitions (hover clearing in
+                       clients depends on LEAVE; without it a window keeps
+                       its :hover state after the cursor moves off it). */
+                    if (hit_si != g_hover_idx)
+                    {
+                        if (g_hover_idx >= 0 && g_hover_idx < MAX_SURFACES &&
+                            g_surfaces[g_hover_idx].used)
+                        {
+                            struct surface *old = &g_surfaces[g_hover_idx];
+                            send_pointer_event(old, AXW_POINTER_LEAVE,
+                                               g_cursor_x - (old->x + FRAME_X),
+                                               g_cursor_y - (old->y + FRAME_TOP), g_cursor_btn);
+                        }
+                        if (hit)
+                        {
+                            send_pointer_event(hit, AXW_POINTER_ENTER,
+                                               g_cursor_x - (hit->x + FRAME_X),
+                                               g_cursor_y - (hit->y + FRAME_TOP), g_cursor_btn);
+                        }
+                        g_hover_idx = hit_si;
+                    }
 
                     /* Surface-local coords (subtract frame offset). */
                     int32_t lx = 0, ly = 0;

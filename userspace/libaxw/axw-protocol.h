@@ -53,6 +53,17 @@
 #define AXW_SURFACE_DAMAGE             2
 #define AXW_SURFACE_COMMIT             3
 #define AXW_SURFACE_SET_TRANSFORM      4
+#define AXW_SURFACE_SET_TITLE          5
+/* Server -> client surface events. Kept in a range that cannot collide
+   with pointer (0..5) or keyboard (0..2) opcodes seen by the same
+   dispatch switch in clients: clients filter by surface id first, then
+   switch on opcode, so a close must not alias AXW_POINTER_MOTION (0). */
+#define AXW_SURFACE_CLOSE              12
+
+/* ---- buffer requests (client-created) ---- */
+/* Distinct high opcode: the server dispatch switches on opcode alone for
+   client objects, so 64 cannot alias any surface opcode above. */
+#define AXW_BUFFER_DESTROY             64
 
 /* ---- seat requests ---- */
 #define AXW_SEAT_GET_POINTER           0
@@ -68,6 +79,8 @@
 #define AXW_POINTER_BUTTON             1
 #define AXW_POINTER_AXIS               2
 #define AXW_POINTER_FRAME              3
+#define AXW_POINTER_ENTER              4
+#define AXW_POINTER_LEAVE              5
 
 /* ---- keyboard events (server -> client) ---- */
 #define AXW_KEYBOARD_KEYMAP            0

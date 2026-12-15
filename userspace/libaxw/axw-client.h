@@ -89,6 +89,10 @@ int axw_surface_damage(struct axw_surface *s,
                        int32_t x, int32_t y, int32_t w, int32_t h);
 int axw_surface_commit(struct axw_surface *s);
 
+/* Set the window title shown in the compositor decoration.
+   Title is truncated to 47 bytes by the server (title[48]). */
+int axw_surface_set_title(struct axw_surface *s, const char *title);
+
 /* Get the surface's wire object ID (for event filtering). */
 uint32_t axw_surface_id(struct axw_surface *s);
 

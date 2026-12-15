@@ -370,6 +370,11 @@ void axw_buffer_destroy(struct axw_buffer *b)
 {
     if (!b)
         return;
+    if (g_conn)
+    {
+        uint32_t args[1] = { b->id };
+        axw_send_request(g_conn->fd, b->id, AXW_BUFFER_DESTROY, args, 1);
+    }
     free(b);
 }
 
@@ -437,6 +442,35 @@ int axw_surface_damage(struct axw_surface *s,
                          (uint32_t)((uint32_t)w & 0xFFFFu) |
                          (uint32_t)(((uint32_t)h & 0xFFFFu) << 16) };
     return axw_send_request(s->conn->fd, s->id, AXW_SURFACE_DAMAGE, args, 3);
+}
+
+int axw_surface_set_title(struct axw_surface *s, const char *title)
+{
+    if (!s || !title)
+        return -1;
+    /* args[0] = surface id; args[1..] = title bytes packed little-endian,
+       NUL-padded. Server truncates to its title[48]. */
+    uint32_t args[AXW_MAX_ARGS];
+    int i;
+    int nbytes = 0;
+    while (title[nbytes] && nbytes < 47)
+        nbytes++;
+    int nwords = (nbytes + 3) / 4;
+    args[0] = s->id;
+    for (i = 0; i < nwords; i++)
+    {
+        uint32_t w = 0;
+        int k;
+        for (k = 0; k < 4; k++)
+        {
+            int idx = i * 4 + k;
+            if (idx < nbytes)
+                w |= (uint32_t)(uint8_t)title[idx] << (8 * k);
+        }
+        args[1 + i] = w;
+    }
+    return axw_send_request(s->conn->fd, s->id, AXW_SURFACE_SET_TITLE,
+                            args, 1 + nwords);
 }
 
 int axw_surface_commit(struct axw_surface *s)

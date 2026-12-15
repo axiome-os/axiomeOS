@@ -926,6 +926,11 @@ static int axterm_axw_event_handler(struct axw_display *d,
     if (!g_surf || sender_id != g_surf_id)
         return 0;
 
+    if (opcode == AXW_SURFACE_CLOSE)
+    {
+        g_running = 0;
+        return 0;
+    }
     if (opcode == AXW_KEYBOARD_KEY)
     {
         if (nargs < 2)
