@@ -86,6 +86,11 @@
 #define AXW_KEYBOARD_KEYMAP            0
 #define AXW_KEYBOARD_KEY               1
 #define AXW_KEYBOARD_MODIFIERS         2
+/* AXW_KEYBOARD_KEY args: {surface_id, keycode, mods | press_flag}.
+   Low byte bits mirror AXINPUT_MOD_* (kernel/input_abi.h); bit 8
+   (AXW_KEY_FLAG_PRESS) is set for presses, clear for releases. */
+#define AXW_KEY_FLAG_PRESS             0x100u
+#define AXW_KEY_MODS(arg2)             ((arg2) & 0xFFu)
 
 /* ---- callback events ---- */
 #define AXW_CALLBACK_DONE              0

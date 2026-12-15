@@ -13,12 +13,19 @@
 
 int main(void)
 {
-    CHECK(sizeof(struct axinput_event) == 16u);
-    CHECK(AXINPUT_EVENT_SIZE == 16u);
+    CHECK(sizeof(struct axinput_event) == 24u);
+    CHECK(AXINPUT_EVENT_SIZE == 24u);
     CHECK(offsetof(struct axinput_event, type) == 0);
     CHECK(offsetof(struct axinput_event, code) == 4);
     CHECK(offsetof(struct axinput_event, dx) == 8);
     CHECK(offsetof(struct axinput_event, dy) == 12);
+    CHECK(offsetof(struct axinput_event, flags) == 16);
+    CHECK(offsetof(struct axinput_event, mods) == 20);
+    CHECK(AXINPUT_FLAG_PRESS == 0x1u);
+    CHECK(AXINPUT_FLAG_RELEASE == 0x2u);
+    CHECK(AXINPUT_MOD_CTRL == 0x02u);
+    CHECK(AXINPUT_KEY_LCTRL == 0x110u);
+    CHECK(AXINPUT_KEY_RALT == 0x115u);
     CHECK(AXINPUT_TYPE_KEY == 1u);
     CHECK(AXINPUT_TYPE_MOUSE == 2u);
     /* Key namespace mirrors kernel/tty.h TTY_KEY_* (0x100 base). */

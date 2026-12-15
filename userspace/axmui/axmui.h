@@ -1775,6 +1775,9 @@ static int axw_axmui_event_handler(struct axw_display *d,
     if(opcode == AXW_KEYBOARD_KEY)
     {
         if(nargs < 2) return 0;
+        /* Releases (bit 8 clear when a mods arg is present) do not edit
+           text or activate widgets in this toolkit. */
+        if(nargs >= 3 && !(args[2] & AXW_KEY_FLAG_PRESS)) return 0;
         uint32_t kc = args[1];
         /* Tab / Up/Down cycles focus */
         if(kc=='\t' || kc==AXINPUT_KEY_DOWN || kc==AXINPUT_KEY_UP){

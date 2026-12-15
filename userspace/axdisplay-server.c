@@ -1465,7 +1465,25 @@ int main(int argc, char **argv)
                 else if (ev[i].type == AXINPUT_TYPE_KEY)
                 {
                     uint32_t kc = ev[i].code;
-                    if (kc == '`')
+                    int pressed = (ev[i].flags & AXINPUT_FLAG_RELEASE) == 0;
+                    uint32_t keyarg2 = (ev[i].mods & 0xFFu) |
+                                       (pressed ? AXW_KEY_FLAG_PRESS : 0u);
+                    if (kc >= AXINPUT_KEY_LCTRL && kc <= AXINPUT_KEY_META)
+                    {
+                        /* Modifier transition: notify focused client of
+                           the new modifier snapshot, consume the key. */
+                        if (g_focus_idx >= 0 && g_focus_idx < MAX_SURFACES)
+                        {
+                            struct surface *f = &g_surfaces[g_focus_idx];
+                            if (f->used && !f->dead)
+                            {
+                                uint32_t margs[2] = { f->id, ev[i].mods };
+                                axw_send_event(f->id, AXW_KEYBOARD_MODIFIERS, margs, 2);
+                            }
+                        }
+                    }
+                    else if (pressed && kc == '`' &&
+                             !(ev[i].mods & (AXINPUT_MOD_CTRL | AXINPUT_MOD_ALT)))
                     {
                         g_menu = !g_menu;
                         state_changed = 1;
@@ -1475,10 +1493,10 @@ int main(int argc, char **argv)
                         struct surface *f = &g_surfaces[g_focus_idx];
                         if (f->used && !f->dead)
                         {
-                            uint32_t args[3] = { f->id, kc, 0 };
+                            uint32_t args[3] = { f->id, kc, keyarg2 };
                             /* Send from the surface id so clients can match
                                the event to their surface (args[0] == surf_id). */
-                            axw_send_event(f->id, AXW_KEYBOARD_KEY, args, 2);
+                            axw_send_event(f->id, AXW_KEYBOARD_KEY, args, 3);
                         }
                     }
                 }

@@ -936,6 +936,8 @@ static int axterm_axw_event_handler(struct axw_display *d,
         if (nargs < 2)
             return 0;
         uint32_t kc = args[1];
+        if (nargs >= 3 && !(args[2] & AXW_KEY_FLAG_PRESS))
+            return 0; /* key release: terminal input is press-driven */
         if (kc == AXINPUT_KEY_PGUP)
         {
             term_view_scroll(&g_term, g_term.rows - 1);
@@ -947,6 +949,25 @@ static int axterm_axw_event_handler(struct axw_display *d,
             term_view_scroll(&g_term, -(g_term.rows - 1));
             g_need_render = 1;
             return 0;
+        }
+        /* Ctrl+key -> control byte (Ctrl-C = 3, Ctrl-D = 4, ...). The
+           kernel reports the plain keycode plus MOD_CTRL; terminals
+           translate, toolkits ignore chords. */
+        if (nargs >= 3 && (AXW_KEY_MODS(args[2]) & AXINPUT_MOD_CTRL) &&
+            g_shell_in >= 0)
+        {
+            int c = (int)kc;
+            int out = -1;
+            if (c >= 'a' && c <= 'z') out = c & 0x1F;
+            else if (c >= 'A' && c <= 'Z') out = c & 0x1F;
+            else if (c >= '@' && c <= '_') out = c & 0x1F;
+            else if (c == '?') out = 127;
+            if (out >= 0)
+            {
+                char b = (char)out;
+                write_all(g_shell_in, &b, 1);
+                return 0;
+            }
         }
         char seq[4];
         int n = term_key_bytes(kc, seq);

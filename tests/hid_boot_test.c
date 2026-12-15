@@ -5,6 +5,7 @@
 
 #include "keyboard.h"
 #include "tty.h"
+#include "input_abi.h"
 
 /* Host stub for the kernel's TTY input hook: records emitted characters. */
 static int emit[128];
@@ -19,12 +20,19 @@ void tty_input_char(int c)
 /* Host stubs for the GUI input queue (kernel/input.c): the HID path must
    mirror every key into the queue in addition to the TTY. */
 static int in_emit[128];
+static uint32_t in_flags[128];
+static uint32_t in_mods[128];
 static int in_emit_count;
 
-void input_push_key(uint32_t code)
+void input_push_key(uint32_t code, uint32_t flags, uint32_t mods)
 {
     if (in_emit_count < (int)(sizeof(in_emit) / sizeof(in_emit[0])))
-        in_emit[in_emit_count++] = (int)code;
+    {
+        in_emit[in_emit_count] = (int)code;
+        in_flags[in_emit_count] = flags;
+        in_mods[in_emit_count] = mods;
+        in_emit_count++;
+    }
 }
 
 int input_gui_grabbed(void)
@@ -61,10 +69,26 @@ static int test_hid_boot(void)
     CHECK_EQ(in_emit_count, 1);
     CHECK_EQ(in_emit[0], 'a');
 
+    /* Press carries PRESS flag and an empty modifier snapshot. */
+    CHECK(in_flags[0] & AXINPUT_FLAG_PRESS);
+    CHECK_EQ((int)in_mods[0], 0);
+
     /* Same key held -> no repeat (edge-triggered). */
     reset_emit();
     keyboard_hid_boot_report(0, keys);
     CHECK_EQ(emit_count, 0);
+
+    /* Release reaches the GUI queue (RELEASE flag), not the TTY. */
+    reset_emit();
+    release_all();
+    CHECK_EQ(emit_count, 0);
+    {
+        int found = 0, i;
+        for (i = 0; i < in_emit_count; i++)
+            if (in_emit[i] == 'a' && (in_flags[i] & AXINPUT_FLAG_RELEASE))
+                found = 1;
+        CHECK(found);
+    }
 
     /* Released then re-pressed -> new event. */
     release_all();
@@ -80,12 +104,21 @@ static int test_hid_boot(void)
     CHECK_EQ(emit_count, 1);
     CHECK_EQ(emit[0], 'A');
 
-    /* Non-shift modifiers must not uppercase. */
+    /* Ctrl must not uppercase; the TTY sees the control byte (1) while
+       the GUI queue keeps 'a' with the MOD_CTRL bit for consumers. */
     release_all();
     reset_emit();
     keyboard_hid_boot_report(0x01, keys); /* Ctrl */
     CHECK_EQ(emit_count, 1);
-    CHECK_EQ(emit[0], 'a');
+    CHECK_EQ(emit[0], 1);
+    {
+        int found = 0, i;
+        for (i = 0; i < in_emit_count; i++)
+            if (in_emit[i] == 'a' && (in_flags[i] & AXINPUT_FLAG_PRESS) &&
+                (in_mods[i] & AXINPUT_MOD_CTRL))
+                found = 1;
+        CHECK(found);
+    }
 
     /* Digits + shifted symbols. */
     release_all();
