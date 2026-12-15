@@ -123,7 +123,7 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
-	find uptime free which timeout journal truncate
+	find uptime free which timeout journal truncate fault_test
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
@@ -424,7 +424,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/axfs2_dir_test \
 	$(BUILD_DIR)/tests/axfs2_xattr_test \
 	$(BUILD_DIR)/tests/axfs2_transaction_test \
-	$(BUILD_DIR)/tests/bugcheck_format_test
+	$(BUILD_DIR)/tests/bugcheck_format_test \
+	$(BUILD_DIR)/tests/fault_classify_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -683,3 +684,7 @@ $(BUILD_DIR)/tests/virtio_gpu_test: tests/virtio_gpu_test.c kernel/virtio_gpu.h
 $(BUILD_DIR)/tests/bugcheck_format_test: tests/bugcheck_format_test.c kernel/bugcheck/bc_format.c kernel/bugcheck/bc_format.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ tests/bugcheck_format_test.c kernel/bugcheck/bc_format.c
+
+$(BUILD_DIR)/tests/fault_classify_test: tests/fault_classify_test.c kernel/bugcheck/fault_classify.h kernel/signal.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<

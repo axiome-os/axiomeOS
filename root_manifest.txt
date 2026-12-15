@@ -58,6 +58,7 @@ Binaries/proc_test      0755  0  0  f  bin:userspace/proc_test.elf
 Binaries/driver_test       0755  0  0  f  bin:userspace/driver_test.elf
 Binaries/net_test           0755  0  0  f  bin:userspace/net_test.elf
 Binaries/kill               0755  0  0  f  bin:userspace/kill.elf
+Binaries/fault_test         0755  0  0  f  bin:userspace/fault_test.elf
 Binaries/kxtload            0755  0  0  f  bin:userspace/kxtload.elf
 Binaries/kxtunload          0755  0  0  f  bin:userspace/kxtunload.elf
 Binaries/date               0755  0  0  f  bin:userspace/date.elf
