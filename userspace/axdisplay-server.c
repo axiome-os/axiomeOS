@@ -173,6 +173,7 @@ struct surface {
     int panel;      /* DE panel strip surface (axpanel), no decorations */
     int focused;
     int content_valid; /* client painted+damaged since last attach */
+    int trans_out;     /* sliding out during a stage transition */
     int dragging;
     int drag_ox, drag_oy;
     int dead;
@@ -247,6 +248,13 @@ static long g_sess_retry_at = 0;
    on entering the desktop). Keeping it avoids compositing the bare
    desktop between OOBE and login. */
 static int g_sess_stale_idx = -1;
+/* Pid of a login process pre-spawned (in --wait mode) alongside OOBE so
+   the OOBE->login transition does not pay full exec latency. */
+static long g_preload_pid = -1;
+/* Set once the first fullscreen session surface attaches. Before that
+   (boot), the compositor presents a solid axmui-background colour
+   instead of flashing the bare desktop + panel. */
+static int g_session_attached = 0;
 /* DE panel process (axpanel): top strip + menu, separate client. */
 static long g_panel_pid = -1;
 static long g_panel_retry_at = 0;
@@ -321,6 +329,24 @@ static struct surface *surface_alloc(uint32_t id, long pid)
 
 static int g_hover_idx = -1; /* surface slot under cursor, for enter/leave */
 
+/* Stage-transition slide-out: the outgoing fullscreen surface is kept
+   and slid off-screen over TRANS_STEPS rendered frames (frame-stepped,
+   not wall-clock, so the animation takes the same number of frames at
+   any host speed) while the new scene composites beneath it. */
+#define TRANS_STEPS 12
+static int g_trans_idx = -1;
+static int g_trans_active = 0;
+static int g_trans_step = 0;
+static void trans_start(int idx)
+{
+    if (idx < 0 || idx >= MAX_SURFACES || !g_surfaces[idx].used)
+        return;
+    g_surfaces[idx].trans_out = 1;
+    g_trans_idx = idx;
+    g_trans_active = 1;
+    g_trans_step = 0;
+}
+
 static void surface_free(struct surface *s)
 {
     if (!s) return;
@@ -335,6 +361,13 @@ static void surface_free(struct surface *s)
         g_resize_idx = -1;
     if (g_hover_idx >= 0 && &g_surfaces[g_hover_idx] == s)
         g_hover_idx = -1;
+    if (g_trans_idx >= 0 && &g_surfaces[g_trans_idx] == s)
+    {
+        g_trans_idx = -1;
+        g_trans_active = 0;
+    }
+    if (g_sess_stale_idx >= 0 && &g_surfaces[g_sess_stale_idx] == s)
+        g_sess_stale_idx = -1;
 }
 
 static void surface_focus(int idx)
@@ -632,19 +665,18 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
        nothing until the mouse moved over it). */
     first_attach = (s->buffer_id == 0);
     /* A retained stale session surface (previous OOBE/login kept on
-       screen across the transition) is freed only now that its
-       replacement attached — the desktop never flashes between stages. */
+       screen across the transition) starts sliding out now that its
+       replacement attached — no desktop flash, no hard cut. */
     if (first_attach && g_sess_stale_idx >= 0 &&
         g_sess_stale_idx != (int)(s - g_surfaces) &&
         (s->fullscreen || (g_sess_pid > 0 && s->pid == g_sess_pid)))
     {
-        struct surface *stale = &g_surfaces[g_sess_stale_idx];
-        struct buffer *sb = buffer_find(stale->buffer_id);
-        surface_free(stale);
-        if (sb)
-            buffer_free(sb);
+        int stale_idx = g_sess_stale_idx;
         g_sess_stale_idx = -1;
+        trans_start(stale_idx);
     }
+    if (first_attach && s->fullscreen)
+        g_session_attached = 1;
 
     s->buffer_id = buffer_id;
     if (created)
@@ -771,7 +803,18 @@ static void handle_commit(uint32_t sender_id, const uint32_t *args, int nargs)
 static void handle_surface_destroy(uint32_t sender_id)
 {
     struct surface *s = surface_find(sender_id);
-    if (s)
+    if (s && (s->pid == g_sess_pid ||
+              (g_preload_pid > 0 && s->pid == g_preload_pid)))
+    {
+        /* Session child (OOBE/login) destroys its surface during exit
+           cleanup, BEFORE poll_session notices the exit. Freeing it
+           here made the retained-frame transition impossible (the
+           stale search found no surface, and the desktop flashed).
+           Retain it as the stale frame instead; the session machine
+           slides it out / frees it at the transition. */
+        g_sess_stale_idx = (int)(s - g_surfaces);
+    }
+    else if (s)
         surface_free(s);
     g_need_render = 1;
 }
@@ -850,7 +893,7 @@ static int fullscreen_top(void)
     for (i = 0; i < MAX_SURFACES; i++)
     {
         struct surface *s = &g_surfaces[i];
-        if (s->used && !s->dead && s->fullscreen &&
+        if (s->used && !s->dead && s->fullscreen && !s->trans_out &&
             (best < 0 || s->z > best_z))
         {
             best = i;
@@ -981,6 +1024,10 @@ static void reap_dead_clients(void)
            (frame held across the transition); do not reap it here. */
         if (i == g_sess_stale_idx)
             continue;
+        /* Surface sliding out in a stage transition: freed by the
+           transition itself at the final step. */
+        if (i == g_trans_idx)
+            continue;
         /* The session/panel drivers own reaping their children (they
            need the exit); the generic reaper must not consume it first. */
         if ((long)s->pid == g_sess_pid || (long)s->pid == g_panel_pid)
@@ -1030,6 +1077,9 @@ static void reap_dead_clients(void)
                until its replacement attaches. */
             if (g_sess_stale_idx >= 0 && g_surfaces[g_sess_stale_idx].used &&
                 g_surfaces[g_sess_stale_idx].buffer_id == b->id)
+                continue;
+            if (g_trans_idx >= 0 && g_surfaces[g_trans_idx].used &&
+                g_surfaces[g_trans_idx].buffer_id == b->id)
                 continue;
             for (j = 0; j < nps && j < 64; j++)
                 if (ps[j].pid == (int)hint && ps[j].state != PROC_ZOMBIE)
@@ -1261,7 +1311,7 @@ static void render_frame_simple(void)
 static void render_frame(void)
 {
     int fs_top = fullscreen_top();
-    if (!g_full_render)
+    if (!g_full_render && !g_trans_active)
     {
         /* Fullscreen surfaces take the simple path too (damage blits
            at their origin, others skipped): forcing full composite +
@@ -1328,11 +1378,20 @@ static void render_frame(void)
     }
     cursor_restore(&scanout);
 
-    /* Clear scanout. */
-    axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BG);
-    for (int y = TOPBAR + 16; y < (int)scanout.h; y += 32)
-        for (int x = 16; x < (int)scanout.w; x += 32)
-            axgui_px(&scanout, x, y, D_BG2);
+    /* Clear scanout. Before the first session surface attaches (boot),
+       present the solid axmui background instead of flashing the bare
+       desktop + panel while OOBE/login is still loading. */
+    if (g_session_attached)
+    {
+        axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BG);
+        for (int y = TOPBAR + 16; y < (int)scanout.h; y += 32)
+            for (int x = 16; x < (int)scanout.w; x += 32)
+                axgui_px(&scanout, x, y, D_BG2);
+    }
+    else
+    {
+        axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BAR);
+    }
 
     /* Composite surfaces back-to-front by z (selection pass;
        MAX_SURFACES is small). A fullscreen surface owns the screen:
@@ -1357,7 +1416,11 @@ static void render_frame(void)
             for (int i = 0; i < MAX_SURFACES; i++)
             {
                 struct surface *s = &g_surfaces[i];
-                if (!s->used || s->dead || s->z <= last_z)
+                if (!s->used || s->dead || s->z <= last_z || s->trans_out)
+                    continue;
+                /* Panel stays hidden until the first session screen is
+                   up (boot: solid background, no topbar flash). */
+                if (!g_session_attached && s->panel)
                     continue;
                 if (best < 0 || s->z < best_z)
                 {
@@ -1369,6 +1432,34 @@ static void render_frame(void)
                 break;
             composite_surface(&scanout, &g_surfaces[best]);
             last_z = best_z;
+        }
+    }
+
+    /* Stage transition: slide the outgoing fullscreen frame out to the
+       left over the freshly composited new scene. */
+    if (g_trans_active && g_trans_idx >= 0 && g_surfaces[g_trans_idx].used)
+    {
+        struct surface *old = &g_surfaces[g_trans_idx];
+        struct buffer *b = buffer_find(old->buffer_id);
+        g_trans_step++;
+        if (g_trans_step >= TRANS_STEPS)
+        {
+            printf("axdisplay: stage transition done\n");
+            surface_free(old);
+            if (b)
+                buffer_free(b);
+            g_trans_active = 0;
+            g_trans_idx = -1;
+        }
+        else if (b && b->map)
+        {
+            int src_x = (int)b->width * g_trans_step / TRANS_STEPS;
+            int cw = (int)b->width - src_x;
+            int ch = (int)b->height;
+            if (cw > (int)scanout.w) cw = (int)scanout.w;
+            if (ch > (int)scanout.h) ch = (int)scanout.h;
+            if (cw > 0 && ch > 0)
+                blit_buffer_to_fb(&scanout, b, 0, 0, src_x, 0, cw, ch, 0);
         }
     }
 
@@ -1594,6 +1685,21 @@ static void sess_retain_stale(long pid)
     }
 }
 
+/* Start the slide-out transition for a departing session child's
+   surface (login -> desktop). No surface means it died pre-attach. */
+static void sess_start_transition(long pid)
+{
+    int i;
+    for (i = 0; i < MAX_SURFACES; i++)
+    {
+        if (g_surfaces[i].used && g_surfaces[i].pid == pid)
+        {
+            trans_start(i);
+            return;
+        }
+    }
+}
+
 /* Panel "Log out": desktop session ends, login respawns. The desktop
    stays up until the login surface attaches fullscreen over it. */
 static void handle_panel_logout(uint32_t sender_id)
@@ -1645,13 +1751,13 @@ static void poll_session(void)
                     g_sess_uid = uid;
                     g_sess_gid = gid;
                     /* Desktop session: deliberately NO auto-started
-                       terminal. The login surface is freed now (the
-                       desktop appearing IS the transition), and the
-                       panel launches terminals as the session user.
-                       Closing a terminal therefore stays on the desktop
-                       instead of bouncing back to login. */
+                       terminal. The login surface slides out over the
+                       appearing desktop, and the panel launches
+                       terminals as the session user. Closing a terminal
+                       therefore stays on the desktop instead of bouncing
+                       back to login. */
                     g_sess_kind = SESS_USER;
-                    sess_free_surface(old_pid);
+                    sess_start_transition(old_pid);
                 }
                 else
                 {
@@ -1676,12 +1782,42 @@ static void poll_session(void)
         if (g_sess_kind == SESS_OOBE && !has_regular_user())
         {
             if (spawn_client_now("First-boot setup", "axoobe", 0, -1, -1))
+            {
                 g_sess_pid = g_last_spawn_pid;
+                /* Preload the login process alongside OOBE (--wait mode:
+                   exec cost paid up front, attaches on the stage file),
+                   so the OOBE->login transition is near-instant. */
+                if (g_preload_pid < 0 &&
+                    spawn_client_now("Login", "axlogin", "--wait", -1, -1))
+                    g_preload_pid = g_last_spawn_pid;
+            }
             else
                 g_sess_retry_at = now + 2;
             return;
         }
         g_sess_kind = SESS_LOGIN;
+        if (g_preload_pid > 0)
+        {
+            int st = 0;
+            long q;
+            errno = 0;
+            q = sys_waitpid_nb((int)g_preload_pid, &st);
+            if (q != g_preload_pid && !(q < 0 && errno == ECHILD))
+            {
+                /* Still running: signal it to attach and adopt it. */
+                int fd = open("/var/run/gui-stage", O_WRONLY | O_CREAT | O_TRUNC);
+                if (fd >= 0)
+                {
+                    long wr = write(fd, "login\n", 6);
+                    (void)wr;
+                    close(fd);
+                }
+                g_sess_pid = g_preload_pid;
+                g_preload_pid = -1;
+                return;
+            }
+            g_preload_pid = -1; /* died or reaped: spawn fresh below */
+        }
         if (spawn_client_now("Login", "axlogin", 0, -1, -1))
             g_sess_pid = g_last_spawn_pid;
         else
@@ -2265,7 +2401,7 @@ int main(int argc, char **argv)
         }
 
         /* Render / present / cursor-only. */
-        if (state_changed || mouse_moved || g_need_render)
+        if (state_changed || mouse_moved || g_need_render || g_trans_active)
         {
             render_frame();
             g_need_render = 0;
@@ -2277,7 +2413,7 @@ int main(int argc, char **argv)
             uint64_t elapsed_us = 0;
             uint64_t target_us;
             long remain_us;
-            int active = state_changed || mouse_moved;
+            int active = state_changed || mouse_moved || g_trans_active;
             if (now_us > frame_start_us)
                 elapsed_us = now_us - frame_start_us;
             avg_us = (avg_us * 7 + elapsed_us) / 8;
