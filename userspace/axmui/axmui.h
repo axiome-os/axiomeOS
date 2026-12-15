@@ -970,7 +970,7 @@ static void axmui_layout_children(axmui_view_t *node){
         int is_row = node->style.flex_dir==AXMUI_FLEX_ROW;
         /* collect visible children */
         axmui_view_t *kids[AXMUI_MAX_CHILDREN]; int nk=0;
-        for(axmui_view_t *c=node->first_child;c;c=c->next_sibling) if(c->style.display!=AXMUI_DISPLAY_NONE && c->style.visible) kids[nk++]=c;
+        for(axmui_view_t *c=node->first_child;c;c=c->next_sibling) if(c->style.display!=AXMUI_DISPLAY_NONE && c->style.visible && nk<AXMUI_MAX_CHILDREN) kids[nk++]=c;
         if(nk==0) return;
         int gap=node->style.gap;
         int total_gap = gap * (nk>0? nk-1:0);
