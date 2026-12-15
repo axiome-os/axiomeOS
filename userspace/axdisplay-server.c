@@ -496,6 +496,12 @@ static void handle_create_pool(uint32_t sender_id, const uint32_t *args, int nar
     uint32_t height = args[3];
     uint32_t format = args[4];
     (void)format;
+    /* A client that died between shm_create and pool creation can
+       present a destroyed (or never-created) segment: attaching it
+       must fail cleanly here, not fault later in the blitter. */
+    if (shmid <= 0 || width == 0 || height == 0 ||
+        width > 4096 || height > 4096)
+        return;
     if (buffer_find(buffer_id))
         return;
     struct buffer *b = buffer_alloc(buffer_id, shmid, width, height, 0);
