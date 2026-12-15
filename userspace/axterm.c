@@ -3,14 +3,15 @@
    spawns /bin/sh, renders VT100 output directly into the surface buffer,
    and commits to the compositor.
 
-   axterm is only a terminal emulator: it spawns /bin/sh with pipes on
-   stdin/stdout/stderr, forwards keystrokes to that shell, parses the shell's
+   axterm is only a terminal emulator: it spawns /bin/sh on a PTY slave
+   (raw+ISIG) for stdin/stdout/stderr, forwards keystrokes to the master, parses the shell's
    output as a VT100-compatible byte stream, and renders the resulting screen.
    There is no command interpreter here; `exit`, `hello`, pipelines and shell
    builtins all belong to /bin/sh. */
 
 #include "axw-protocol.h"
 #include "axw-client.h"
+#include "pty_abi.h"
 #include "axgui.h"
 #include "wm_abi.h"
 #include "axmui/axmui.h"
@@ -77,8 +78,8 @@ static void term_mark_all(struct term_state *t)
 
 struct shell_session {
     long pid;
-    int to_shell;   /* write end: shell stdin */
-    int from_shell; /* read end: shell stdout/stderr */
+    int master;     /* PTY master: write keys, read output (same fd) */
+    int slave;      /* PTY slave path index, or -1 after parent close */
 };
 
 /* Global terminal state (accessed by axw event handler). */
@@ -833,42 +834,69 @@ static int reap_child_deadline(long pid, int *status, int timeout_ms)
 
 static int shell_spawn(struct shell_session *s, int uid, int gid)
 {
-    int to_shell[2] = { -1, -1 };
-    int from_shell[2] = { -1, -1 };
+    int master = -1;
+    int slave = -1;
+    int slot = -1;
     long pid;
     if (!s)
         return -1;
     s->pid = -1;
-    s->to_shell = -1;
-    s->from_shell = -1;
-    if (pipe(to_shell) < 0 || pipe(from_shell) < 0)
-    {
-        if (to_shell[0] >= 0 || to_shell[1] >= 0)
-        {
-            close(to_shell[0]);
-            close(to_shell[1]);
-        }
+    s->master = -1;
+    s->slave = -1;
+    /* PTY instead of pipes: the shell (and everything it runs) must see
+       a tty on stdin/stdout (isatty, job fg routing for Ctrl-C). */
+    master = open("/devices/ptmx", O_RDWR);
+    if (master < 0)
         return -1;
+    if (ioctl(master, PTY_IOC_GETIDX, &slot) < 0 || slot < 0)
+    {
+        close(master);
+        return -1;
+    }
+    {
+        char path[32];
+        snprintf(path, sizeof(path), "/devices/pts%d", slot);
+        slave = open(path, O_RDWR);
+    }
+    if (slave < 0)
+    {
+        close(master);
+        return -1;
+    }
+    /* Raw input (sh does its own echo/line editing per char) + ISIG so
+       Ctrl-C still signals the foreground instead of arriving as ^C;
+       output keeps NL -> CR-NL mapping. Winsize from the term grid. */
+    {
+        struct pty_termios tm;
+        struct pty_winsz wz;
+        memset(&tm, 0, sizeof(tm));
+        tm.iflag = PTY_IFLAG_ISIG;
+        tm.oflag = PTY_OFLAG_OPOST | PTY_OFLAG_ONLCR;
+        tm.rows = (uint16_t)(g_term.rows > 0 ? g_term.rows : 24);
+        tm.cols = (uint16_t)(g_term.cols > 0 ? g_term.cols : 80);
+        ioctl(slave, PTY_IOC_SETTERM, &tm);
+        memset(&wz, 0, sizeof(wz));
+        wz.rows = tm.rows;
+        wz.cols = tm.cols;
+        ioctl(slave, TIOCSWINSZ_AX, &wz);
     }
     pid = sys_fork();
     if (pid < 0)
     {
-        close(to_shell[0]);
-        close(to_shell[1]);
-        close(from_shell[0]);
-        close(from_shell[1]);
+        close(master);
+        close(slave);
         return -1;
     }
     if (pid == 0)
     {
         char *argv[2];
-        char *envp[1];
+        char *envp[2];
         int fd;
-        if (dup2(to_shell[0], 0) < 0)
+        if (dup2(slave, 0) < 0)
             sys_exit(127);
-        if (dup2(from_shell[1], 1) < 0)
+        if (dup2(slave, 1) < 0)
             sys_exit(127);
-        if (dup2(from_shell[1], 2) < 0)
+        if (dup2(slave, 2) < 0)
             sys_exit(127);
         for (fd = 3; fd < AXTERM_MAX_FD; fd++)
             close(fd);
@@ -882,16 +910,18 @@ static int shell_spawn(struct shell_session *s, int uid, int gid)
         }
         argv[0] = "sh";
         argv[1] = 0;
-        envp[0] = 0;
+        envp[0] = "TERM=vt100";
+        envp[1] = 0;
         execve("/bin/sh", argv, envp);
         write(2, "axterm: cannot exec /bin/sh\n", 28);
         sys_exit(127);
     }
-    close(to_shell[0]);
-    close(from_shell[1]);
+    close(slave);
     s->pid = pid;
-    s->to_shell = to_shell[1];
-    s->from_shell = from_shell[0];
+    s->master = master;
+    s->slave = -1;
+    /* Record the session leader so the kernel mirrors SYS_SETFG. */
+    ioctl(master, PTY_IOC_SETFG, (void *)(uintptr_t)pid);
     return 0;
 }
 
@@ -1184,16 +1214,16 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
         {
             out[n++] = '\n';
             out[n] = 0;
-            write_all(sh.to_shell, out, n);
+            write_all(sh.master, out, n);
         }
     }
 
-    /* Keep to_shell (write end) open as g_shell_in for keyboard input. */
-    g_shell_in = sh.to_shell;
+    /* Keyboard input goes to the PTY master (g_shell_in). */
+    g_shell_in = sh.master;
     g_shell_pid = sh.pid;
 
     /* Make shell output pipe non-blocking */
-    fcntl(sh.from_shell, F_SETFL, O_NONBLOCK);
+    fcntl(sh.master, F_SETFL, O_NONBLOCK);
 
     /* Initial render */
     axterm_render_frame();
@@ -1207,7 +1237,7 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
             break;
 
         /* Drain shell output */
-        long r = read(sh.from_shell, out, sizeof(out));
+        long r = read(sh.master, out, sizeof(out));
         if (r > 0)
         {
             term_feed(&g_term, out, (size_t)r);
@@ -1266,7 +1296,7 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
     kill_process_tree(sh.pid);
     if (g_shell_in >= 0)
         close(g_shell_in);
-    close(sh.from_shell);
+    close(sh.master);
     shm_destroy(g_shmid);
     axw_display_destroy(g_disp);
     close(g_axw_fd);
