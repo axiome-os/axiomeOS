@@ -199,7 +199,12 @@ long shm_create(size_t bytes)
 }
 void *shm_attach(long id)
 {
-    return (void *)ax_syscall6(SYS_SHM_ATTACH, id, 0, 0, 0, 0, 0);
+    long r = ax_syscall6(SYS_SHM_ATTACH, id, 0, 0, 0, 0, 0);
+    /* Kernel errors come back as negative errno; surface them as NULL
+       instead of a bogus near--1 pointer callers dereference. */
+    if (r < 0)
+        return 0;
+    return (void *)r;
 }
 
 void shm_destroy(long id)
