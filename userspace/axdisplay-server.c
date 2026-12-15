@@ -171,6 +171,8 @@ static int g_resize_start_x, g_resize_start_y;
 static int32_t g_resize_orig_x, g_resize_orig_y;
 static uint32_t g_resize_orig_w, g_resize_orig_h;
 static uint32_t g_resize_sent_w, g_resize_sent_h; /* last CONFIGURE sent */
+static int32_t g_resize_cur_x;                     /* desired (drag target) */
+static uint32_t g_resize_cur_w, g_resize_cur_h;
 
 /* ---- render flag: set by protocol handlers, cleared after render ---- */
 static int g_need_render = 0;
@@ -1524,6 +1526,9 @@ static int handle_click(int x, int y, long now)
             g_resize_orig_h = s->h;
             g_resize_sent_w = s->w;
             g_resize_sent_h = s->h;
+            g_resize_cur_x = s->x;
+            g_resize_cur_w = s->w;
+            g_resize_cur_h = s->h;
             return 1;
         }
     }
@@ -1851,32 +1856,33 @@ int main(int argc, char **argv)
                                     nh = (int32_t)scanout.h;
                                 if (nx < 0)
                                     nx = 0;
-                                if ((uint32_t)nw != w->w || (uint32_t)nh != w->h ||
-                                    nx != w->x)
+                                g_resize_cur_x = nx;
+                                g_resize_cur_w = (uint32_t)nw;
+                                g_resize_cur_h = (uint32_t)nh;
+                                /* Apply + send only at throttle steps: the
+                                   surface size must never run ahead of the
+                                   client buffer mid-drag (interim frames
+                                   then composite a mismatched frame/buffer
+                                   pair and tear). Sub-step motion keeps the
+                                   last sent geometry; release sends final. */
                                 {
-                                    w->w = (uint32_t)nw;
-                                    w->h = (uint32_t)nh;
-                                    w->x = nx;
-                                    w->frame_dirty = 1;
-                                    g_need_render = 1;
-                                    /* Throttle CONFIGURE during the drag:
-                                       each one makes the client realloc a
-                                       multi-MB shm buffer. Send at most
-                                       every 16px step; release sends final. */
+                                    int dw = (int)nw - (int)g_resize_sent_w;
+                                    int dh = (int)nh - (int)g_resize_sent_h;
+                                    if (dw < 0) dw = -dw;
+                                    if (dh < 0) dh = -dh;
+                                    if (dw >= 16 || dh >= 16)
                                     {
-                                        int dw = (int)nw - (int)g_resize_sent_w;
-                                        int dh = (int)nh - (int)g_resize_sent_h;
-                                        if (dw < 0) dw = -dw;
-                                        if (dh < 0) dh = -dh;
-                                        if (dw >= 16 || dh >= 16)
-                                        {
-                                            uint32_t cargs[3] = { w->id, (uint32_t)nw,
-                                                                  (uint32_t)nh };
-                                            axw_send_event(w->id, AXW_SURFACE_CONFIGURE,
-                                                           cargs, 3);
-                                            g_resize_sent_w = (uint32_t)nw;
-                                            g_resize_sent_h = (uint32_t)nh;
-                                        }
+                                        uint32_t cargs[3] = { w->id, (uint32_t)nw,
+                                                              (uint32_t)nh };
+                                        w->w = (uint32_t)nw;
+                                        w->h = (uint32_t)nh;
+                                        w->x = nx;
+                                        w->frame_dirty = 1;
+                                        g_need_render = 1;
+                                        axw_send_event(w->id, AXW_SURFACE_CONFIGURE,
+                                                       cargs, 3);
+                                        g_resize_sent_w = (uint32_t)nw;
+                                        g_resize_sent_h = (uint32_t)nh;
                                     }
                                 }
                             }
@@ -1913,12 +1919,20 @@ int main(int argc, char **argv)
                     {
                         struct surface *w = &g_surfaces[g_resize_idx];
                         if (w->used &&
-                            (w->w != g_resize_sent_w || w->h != g_resize_sent_h))
+                            (g_resize_cur_w != g_resize_sent_w ||
+                             g_resize_cur_h != g_resize_sent_h ||
+                             g_resize_cur_x != w->x))
                         {
-                            uint32_t cargs[3] = { w->id, w->w, w->h };
+                            uint32_t cargs[3] = { w->id, g_resize_cur_w,
+                                                  g_resize_cur_h };
+                            w->w = g_resize_cur_w;
+                            w->h = g_resize_cur_h;
+                            w->x = g_resize_cur_x;
+                            w->frame_dirty = 1;
+                            g_need_render = 1;
                             axw_send_event(w->id, AXW_SURFACE_CONFIGURE, cargs, 3);
-                            g_resize_sent_w = w->w;
-                            g_resize_sent_h = w->h;
+                            g_resize_sent_w = g_resize_cur_w;
+                            g_resize_sent_h = g_resize_cur_h;
                         }
                         g_resize_idx = -1;
                     }
