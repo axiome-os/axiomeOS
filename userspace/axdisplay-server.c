@@ -547,6 +547,14 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     if (s->y < TOPBAR) s->y = TOPBAR;
     s->w = b->width;
     s->h = b->height;
+    if (created)
+    {
+        /* Focus the newest surface immediately: without this, keyboard
+           input goes nowhere until the user first moves/clicks the
+           mouse over the window (g_focus_idx starts at -1), which is
+           why typing in a just-opened OOBE/login window did nothing. */
+        surface_focus((int)(s - g_surfaces));
+    }
     s->frame_dirty = 1;
     s->dirty = 1;
     s->dirty_x = 0;
