@@ -39,6 +39,21 @@
 #define C_FG      0xD8DEE9u
 #define C_ACCENT  0x5E81ACu
 
+/* Cell attributes (SGR). fg/bg are palette indices 0..254, 255 = default. */
+#define TERM_ATTR_BOLD      0x01u
+#define TERM_ATTR_DIM       0x02u
+#define TERM_ATTR_UNDERLINE 0x04u
+#define TERM_ATTR_REVERSE   0x08u
+#define TERM_ATTR_BLINK     0x10u
+#define TERM_COL_DEFAULT    255u
+
+struct term_cell {
+    char ch;
+    uint8_t attr;
+    uint8_t fg;
+    uint8_t bg;
+};
+
 struct term_state {
     int cols;
     int rows;
@@ -49,16 +64,36 @@ struct term_state {
     int esc; /* 0=text, 1=after ESC, 2=CSI, 3=OSC, 4=charset, 5=OSC ESC */
     int nparams;
     int params[8];
+    int private_mode; /* CSI '?' prefix seen for current sequence */
+    uint8_t cur_fg;
+    uint8_t cur_bg;
+    uint8_t cur_attr;
+    int cursor_visible;
+    int in_alt;
+    int scroll_top;
+    int scroll_bottom;
     int dirty_first; /* first changed row since last render, -1 = none */
     int dirty_last;
-    char cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    struct term_cell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    struct term_cell alt[TERM_MAX_ROWS][TERM_MAX_COLS];
+    int alt_saved_cx, alt_saved_cy;
     /* Scrollback: scrolled-off lines in a ring; scroll_off counts
        lines the view is backed up from the live bottom (0 = live). */
-    char hist[TERM_HIST_LINES][TERM_MAX_COLS];
+    struct term_cell hist[TERM_HIST_LINES][TERM_MAX_COLS];
     int hist_head;  /* next ring slot to write */
     int hist_count; /* lines currently retained (<= TERM_HIST_LINES) */
     int scroll_off;
 };
+
+static struct term_cell term_blank_cell(const struct term_state *t)
+{
+    struct term_cell c;
+    c.ch = ' ';
+    c.attr = 0;
+    c.fg = TERM_COL_DEFAULT;
+    c.bg = t ? t->cur_bg : TERM_COL_DEFAULT;
+    return c;
+}
 
 static void term_mark(struct term_state *t, int row)
 {
@@ -102,9 +137,10 @@ static void term_clamp_cursor(struct term_state *t)
 static void term_clear(struct term_state *t)
 {
     int r, c;
+    struct term_cell blank = term_blank_cell(t);
     for (r = 0; r < t->rows; r++)
         for (c = 0; c < t->cols; c++)
-            t->cells[r][c] = ' ';
+            t->cells[r][c] = blank;
     t->cx = 0;
     t->cy = 0;
     t->saved_cx = 0;
@@ -130,46 +166,65 @@ static void term_init(struct term_state *t, int cols, int rows)
     t->hist_head = 0;
     t->hist_count = 0;
     t->scroll_off = 0;
+    t->cur_fg = TERM_COL_DEFAULT;
+    t->cur_bg = TERM_COL_DEFAULT;
+    t->cur_attr = 0;
+    t->cursor_visible = 1;
+    t->in_alt = 0;
+    t->scroll_top = 0;
+    t->scroll_bottom = rows - 1;
+    t->private_mode = 0;
     for (r = 0; r < TERM_MAX_ROWS; r++)
         for (c = 0; c < TERM_MAX_COLS; c++)
-            t->cells[r][c] = ' ';
+        {
+            t->cells[r][c] = term_blank_cell(t);
+            t->alt[r][c] = term_blank_cell(t);
+        }
     term_clear(t);
 }
 
 static void term_scroll(struct term_state *t)
 {
     int r, c;
-    if (t->rows <= 1)
+    int top = t->scroll_top;
+    int bottom = t->scroll_bottom;
+    struct term_cell blank = term_blank_cell(t);
+    if (bottom - top < 1)
         return;
-    /* Push the top line into scrollback before shifting it away. */
-    for (c = 0; c < t->cols; c++)
-        t->hist[t->hist_head][c] = t->cells[0][c];
-    t->hist_head = (t->hist_head + 1) % TERM_HIST_LINES;
-    if (t->hist_count < TERM_HIST_LINES)
-        t->hist_count++;
-    if (t->scroll_off > 0)
+    if (top == 0)
     {
-        /* Keep the view anchored to the same absolute lines. */
-        t->scroll_off++;
-        if (t->scroll_off > t->hist_count)
-            t->scroll_off = t->hist_count;
+        /* Full-screen scroll: top line enters scrollback. */
+        for (c = 0; c < t->cols; c++)
+            t->hist[t->hist_head][c] = t->cells[0][c];
+        t->hist_head = (t->hist_head + 1) % TERM_HIST_LINES;
+        if (t->hist_count < TERM_HIST_LINES)
+            t->hist_count++;
+        if (t->scroll_off > 0)
+        {
+            /* Keep the view anchored to the same absolute lines. */
+            t->scroll_off++;
+            if (t->scroll_off > t->hist_count)
+                t->scroll_off = t->hist_count;
+        }
     }
-    for (r = 0; r + 1 < t->rows; r++)
+    for (r = top; r < bottom; r++)
         for (c = 0; c < t->cols; c++)
             t->cells[r][c] = t->cells[r + 1][c];
     for (c = 0; c < t->cols; c++)
-        t->cells[t->rows - 1][c] = ' ';
+        t->cells[bottom][c] = blank;
     term_mark_all(t);
 }
 
 static void term_line_feed(struct term_state *t)
 {
     t->cy++;
-    if (t->cy >= t->rows)
+    if (t->cy > t->scroll_bottom)
     {
         term_scroll(t);
-        t->cy = t->rows - 1;
+        t->cy = t->scroll_bottom;
     }
+    if (t->cy >= t->rows)
+        t->cy = t->rows - 1;
 }
 
 static void term_put(struct term_state *t, char ch)
@@ -178,7 +233,10 @@ static void term_put(struct term_state *t, char ch)
         term_clamp_cursor(t);
     if (t->cx < 0 || t->cx >= t->cols)
         term_clamp_cursor(t);
-    t->cells[t->cy][t->cx] = ch;
+    t->cells[t->cy][t->cx].ch = ch;
+    t->cells[t->cy][t->cx].attr = t->cur_attr;
+    t->cells[t->cy][t->cx].fg = t->cur_fg;
+    t->cells[t->cy][t->cx].bg = t->cur_bg;
     term_mark(t, t->cy);
     t->cx++;
     if (t->cx >= t->cols)
@@ -200,21 +258,22 @@ static int term_param(struct term_state *t, int idx, int def)
 static void term_erase_line(struct term_state *t, int mode)
 {
     int c;
+    struct term_cell blank = term_blank_cell(t);
     term_clamp_cursor(t);
     if (mode == 2)
     {
         for (c = 0; c < t->cols; c++)
-            t->cells[t->cy][c] = ' ';
+            t->cells[t->cy][c] = blank;
     }
     else if (mode == 1)
     {
         for (c = 0; c <= t->cx; c++)
-            t->cells[t->cy][c] = ' ';
+            t->cells[t->cy][c] = blank;
     }
     else
     {
         for (c = t->cx; c < t->cols; c++)
-            t->cells[t->cy][c] = ' ';
+            t->cells[t->cy][c] = blank;
     }
     term_mark(t, t->cy);
 }
@@ -222,6 +281,7 @@ static void term_erase_line(struct term_state *t, int mode)
 static void term_erase_display(struct term_state *t, int mode)
 {
     int r, c;
+    struct term_cell blank = term_blank_cell(t);
     if (mode == 2 || mode == 3)
     {
         term_clear(t);
@@ -232,19 +292,86 @@ static void term_erase_display(struct term_state *t, int mode)
     {
         for (r = 0; r < t->cy; r++)
             for (c = 0; c < t->cols; c++)
-                t->cells[r][c] = ' ';
+                t->cells[r][c] = blank;
         for (c = 0; c <= t->cx; c++)
-            t->cells[t->cy][c] = ' ';
+            t->cells[t->cy][c] = blank;
     }
     else
     {
         for (c = t->cx; c < t->cols; c++)
-            t->cells[t->cy][c] = ' ';
+            t->cells[t->cy][c] = blank;
         for (r = t->cy + 1; r < t->rows; r++)
             for (c = 0; c < t->cols; c++)
-                t->cells[r][c] = ' ';
+                t->cells[r][c] = blank;
     }
     term_mark_all(t);
+}
+
+/* Insert n blank lines at the cursor row, within the scroll region. */
+static void term_insert_lines(struct term_state *t, int n)
+{
+    int r, c;
+    struct term_cell blank = term_blank_cell(t);
+    int top = t->scroll_top, bottom = t->scroll_bottom;
+    if (t->cy < top || t->cy > bottom || n <= 0)
+        return;
+    if (n > bottom - t->cy + 1)
+        n = bottom - t->cy + 1;
+    for (r = bottom; r >= t->cy + n; r--)
+        for (c = 0; c < t->cols; c++)
+            t->cells[r][c] = t->cells[r - n][c];
+    for (r = t->cy; r < t->cy + n; r++)
+        for (c = 0; c < t->cols; c++)
+            t->cells[r][c] = blank;
+    term_mark_all(t);
+}
+
+/* Delete n lines at the cursor row, within the scroll region. */
+static void term_delete_lines(struct term_state *t, int n)
+{
+    int r, c;
+    struct term_cell blank = term_blank_cell(t);
+    int top = t->scroll_top, bottom = t->scroll_bottom;
+    if (t->cy < top || t->cy > bottom || n <= 0)
+        return;
+    if (n > bottom - t->cy + 1)
+        n = bottom - t->cy + 1;
+    for (r = t->cy; r + n <= bottom; r++)
+        for (c = 0; c < t->cols; c++)
+            t->cells[r][c] = t->cells[r + n][c];
+    for (r = bottom - n + 1; r <= bottom; r++)
+        for (c = 0; c < t->cols; c++)
+            t->cells[r][c] = blank;
+    term_mark_all(t);
+}
+
+/* Enter (enter=1) or leave the alternate screen, swapping buffers. */
+static void term_alt_screen(struct term_state *t, int enter)
+{
+    if (enter == t->in_alt)
+        return;
+    if (enter)
+    {
+        memcpy(t->alt, t->cells, sizeof(t->cells));
+        t->alt_saved_cx = t->cx;
+        t->alt_saved_cy = t->cy;
+        term_clear(t);
+        t->in_alt = 1;
+    }
+    else
+    {
+        struct term_cell blank = term_blank_cell(t);
+        int r, c;
+        memcpy(t->cells, t->alt, sizeof(t->cells));
+        for (r = 0; r < TERM_MAX_ROWS; r++)
+            for (c = 0; c < TERM_MAX_COLS; c++)
+                t->alt[r][c] = blank;
+        t->in_alt = 0;
+        t->cx = t->alt_saved_cx;
+        t->cy = t->alt_saved_cy;
+        term_clamp_cursor(t);
+        term_mark_all(t);
+    }
 }
 
 static void term_handle_csi(struct term_state *t, char final)
@@ -314,7 +441,153 @@ static void term_handle_csi(struct term_state *t, char final)
         term_erase_line(t, n);
         break;
     case 'm':
+    {
+        /* SGR: colors (16/256), attributes. Truecolor quantizes to the
+           256-color cube. */
+        int i;
+        if (t->nparams == 0)
+        {
+            t->cur_fg = TERM_COL_DEFAULT;
+            t->cur_bg = TERM_COL_DEFAULT;
+            t->cur_attr = 0;
+            break;
+        }
+        for (i = 0; i < t->nparams; i++)
+        {
+            int p = t->params[i];
+            switch (p)
+            {
+            case 0:
+                t->cur_fg = TERM_COL_DEFAULT;
+                t->cur_bg = TERM_COL_DEFAULT;
+                t->cur_attr = 0;
+                break;
+            case 1: t->cur_attr |= TERM_ATTR_BOLD; break;
+            case 2: t->cur_attr |= TERM_ATTR_DIM; break;
+            case 4: t->cur_attr |= TERM_ATTR_UNDERLINE; break;
+            case 5: t->cur_attr |= TERM_ATTR_BLINK; break;
+            case 7: t->cur_attr |= TERM_ATTR_REVERSE; break;
+            case 22: t->cur_attr &= ~(TERM_ATTR_BOLD | TERM_ATTR_DIM); break;
+            case 24: t->cur_attr &= ~TERM_ATTR_UNDERLINE; break;
+            case 25: t->cur_attr &= ~TERM_ATTR_BLINK; break;
+            case 27: t->cur_attr &= ~TERM_ATTR_REVERSE; break;
+            case 38:
+            case 48:
+            {
+                int is_fg = (p == 38);
+                if (i + 1 < t->nparams && t->params[i + 1] == 5 &&
+                    i + 2 < t->nparams)
+                {
+                    uint8_t v = (uint8_t)t->params[i + 2];
+                    if (is_fg) t->cur_fg = v; else t->cur_bg = v;
+                    i += 2;
+                }
+                else if (i + 1 < t->nparams && t->params[i + 1] == 2 &&
+                         i + 4 < t->nparams)
+                {
+                    int r = t->params[i + 2], g = t->params[i + 3], b = t->params[i + 4];
+                    int qr = (r * 5 + 127) / 255, qg = (g * 5 + 127) / 255, qb = (b * 5 + 127) / 255;
+                    uint8_t v = (uint8_t)(16 + 36 * qr + 6 * qg + qb);
+                    if (is_fg) t->cur_fg = v; else t->cur_bg = v;
+                    i += 4;
+                }
+                break;
+            }
+            case 39: t->cur_fg = TERM_COL_DEFAULT; break;
+            case 49: t->cur_bg = TERM_COL_DEFAULT; break;
+            default:
+                if (p >= 30 && p <= 37) t->cur_fg = (uint8_t)(p - 30);
+                else if (p >= 40 && p <= 47) t->cur_bg = (uint8_t)(p - 40);
+                else if (p >= 90 && p <= 97) t->cur_fg = (uint8_t)(p - 90 + 8);
+                else if (p >= 100 && p <= 107) t->cur_bg = (uint8_t)(p - 100 + 8);
+                break;
+            }
+        }
         break;
+    }
+    case 'h':
+    case 'l':
+    {
+        /* DEC private modes: alt screen (47/1047/1049), cursor (25). */
+        int enter = (final == 'h');
+        int i;
+        for (i = 0; i < t->nparams; i++)
+        {
+            int p = t->params[i];
+            if (t->private_mode && (p == 47 || p == 1047 || p == 1049))
+                term_alt_screen(t, enter);
+            else if (t->private_mode && p == 25)
+                t->cursor_visible = enter;
+        }
+        break;
+    }
+    case 'r':
+    {
+        /* Scroll region (DECSTBM): top;bottom within screen. */
+        int top = term_param(t, 0, 1) - 1;
+        int bottom = term_param(t, 1, t->rows) - 1;
+        if (top < 0) top = 0;
+        if (bottom >= t->rows) bottom = t->rows - 1;
+        if (bottom > top)
+        {
+            t->scroll_top = top;
+            t->scroll_bottom = bottom;
+        }
+        else
+        {
+            t->scroll_top = 0;
+            t->scroll_bottom = t->rows - 1;
+        }
+        t->cx = 0;
+        t->cy = t->scroll_top;
+        break;
+    }
+    case '@': /* ICH: insert blank cells at cursor */
+    {
+        int nn = term_param(t, 0, 1);
+        int c;
+        struct term_cell blank = term_blank_cell(t);
+        term_clamp_cursor(t);
+        if (nn > t->cols - t->cx) nn = t->cols - t->cx;
+        for (c = t->cols - 1; c >= t->cx + nn; c--)
+            t->cells[t->cy][c] = t->cells[t->cy][c - nn];
+        for (c = t->cx; c < t->cx + nn; c++)
+            t->cells[t->cy][c] = blank;
+        term_mark(t, t->cy);
+        break;
+    }
+    case 'P': /* DCH: delete cells at cursor */
+    {
+        int nn = term_param(t, 0, 1);
+        int c;
+        struct term_cell blank = term_blank_cell(t);
+        term_clamp_cursor(t);
+        if (nn > t->cols - t->cx) nn = t->cols - t->cx;
+        for (c = t->cx; c + nn < t->cols; c++)
+            t->cells[t->cy][c] = t->cells[t->cy][c + nn];
+        for (c = t->cols - nn; c < t->cols; c++)
+            t->cells[t->cy][c] = blank;
+        term_mark(t, t->cy);
+        break;
+    }
+    case 'L': /* IL */
+        term_insert_lines(t, term_param(t, 0, 1));
+        break;
+    case 'M': /* DL (CSI; ESC M is reverse-index, handled elsewhere) */
+        term_delete_lines(t, term_param(t, 0, 1));
+        break;
+    case 'X': /* ECH: erase cells from cursor */
+    {
+        int nn = term_param(t, 0, 1);
+        int c;
+        struct term_cell blank = term_blank_cell(t);
+        term_clamp_cursor(t);
+        if (nn > t->cols - t->cx) nn = t->cols - t->cx;
+        for (c = t->cx; c < t->cx + nn; c++)
+            t->cells[t->cy][c] = blank;
+        term_mark(t, t->cy);
+        break;
+    }
     case 's':
         t->saved_cx = t->cx;
         t->saved_cy = t->cy;
@@ -329,16 +602,13 @@ static void term_handle_csi(struct term_state *t, char final)
         for (i = 0; i < n; i++)
             term_scroll(t);
         break;
-    case 'T':
+    case 'T': /* SD: scroll region down */
         n = term_param(t, 0, 1);
-        for (i = 0; i < n && t->rows > 1; i++)
         {
-            int r, c;
-            for (r = t->rows - 1; r > 0; r--)
-                for (c = 0; c < t->cols; c++)
-                    t->cells[r][c] = t->cells[r - 1][c];
-            for (c = 0; c < t->cols; c++)
-                t->cells[0][c] = ' ';
+            int saved_cy = t->cy;
+            t->cy = t->scroll_top;
+            term_insert_lines(t, n);
+            t->cy = saved_cy;
         }
         break;
     default:
@@ -405,6 +675,7 @@ static void term_feed(struct term_state *t, const char *buf, size_t len)
                 t->esc = 2;
                 t->nparams = 0;
                 t->params[0] = 0;
+                t->private_mode = 0;
             }
             else if (b == ']')
             {
@@ -427,26 +698,28 @@ static void term_feed(struct term_state *t, const char *buf, size_t len)
                 term_clamp_cursor(t);
                 t->esc = 0;
             }
-            else if (b == 'M')
+            else if (b == 'M') /* reverse index */
             {
-                if (t->cy > 0)
+                if (t->cy > t->scroll_top)
                 {
                     t->cy--;
                 }
-                else if (t->rows > 1)
+                else if (t->cy == t->scroll_top)
                 {
-                    int r, c;
-                    for (r = t->rows - 1; r > 0; r--)
-                        for (c = 0; c < t->cols; c++)
-                            t->cells[r][c] = t->cells[r - 1][c];
-                    for (c = 0; c < t->cols; c++)
-                        t->cells[0][c] = ' ';
+                    term_insert_lines(t, 1);
                 }
                 t->esc = 0;
             }
-            else if (b == 'c')
+            else if (b == 'c') /* RIS: full reset */
             {
                 term_clear(t);
+                t->cur_fg = TERM_COL_DEFAULT;
+                t->cur_bg = TERM_COL_DEFAULT;
+                t->cur_attr = 0;
+                t->cursor_visible = 1;
+                t->in_alt = 0;
+                t->scroll_top = 0;
+                t->scroll_bottom = t->rows - 1;
                 t->esc = 0;
             }
             else
@@ -481,8 +754,11 @@ static void term_feed(struct term_state *t, const char *buf, size_t len)
                     t->nparams++;
                 }
             }
-            else if (b == '?' || b == ' ' || b == '"' || b == '\'' ||
-                     b == '$')
+            else if (b == '?')
+            {
+                t->private_mode = 1;
+            }
+            else if (b == ' ' || b == '"' || b == '\'' || b == '$')
             {
             }
             else if (b >= '@' && b <= '~')
@@ -531,7 +807,7 @@ static void term_status(struct term_state *t, const char *s)
 }
 
 /* Absolute line lookup over history+live buffer (0 = oldest retained). */
-static const char *term_line_at(struct term_state *t, int absln)
+static const struct term_cell *term_line_at(struct term_state *t, int absln)
 {
     if (absln < t->hist_count)
     {
@@ -563,6 +839,44 @@ static void term_view_scroll(struct term_state *t, int delta)
     term_mark_all(t);
 }
 
+/* Resolve a palette index (0..15, 16..231 cube, 232..255 gray,
+   255 = default) to canonical 0x00RRGGBB. */
+static uint32_t term_color_resolve(uint8_t idx, int is_fg)
+{
+    static const uint32_t pal16[16] = {
+        0x000000u, 0x800000u, 0x008000u, 0x808000u,
+        0x000080u, 0x800080u, 0x008080u, 0xC0C0C0u,
+        0x808080u, 0xFF0000u, 0x00FF00u, 0xFFFF00u,
+        0x0000FFu, 0xFF00FFu, 0x00FFFFu, 0xFFFFFFu
+    };
+    if (idx >= TERM_COL_DEFAULT)
+        return is_fg ? C_FG : C_BG;
+    if (idx < 16)
+        return pal16[idx];
+    if (idx < 232)
+    {
+        int n = idx - 16;
+        int r = n / 36, g = (n / 6) % 6, b = n % 6;
+        uint32_t cr = r ? (uint32_t)(55 + 40 * r) : 0;
+        uint32_t cg = g ? (uint32_t)(55 + 40 * g) : 0;
+        uint32_t cb = b ? (uint32_t)(55 + 40 * b) : 0;
+        return (cr << 16) | (cg << 8) | cb;
+    }
+    {
+        uint32_t v = (uint32_t)(8 + 10 * (idx - 232));
+        return (v << 16) | (v << 8) | v;
+    }
+}
+
+static uint32_t term_shade(uint32_t rgb, int pct)
+{
+    uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
+    r = r * (uint32_t)pct / 100u;
+    g = g * (uint32_t)pct / 100u;
+    b = b * (uint32_t)pct / 100u;
+    return (r << 16) | (g << 8) | b;
+}
+
 static void term_draw(struct axgui_fb *fb, struct term_state *t, int x0,
                       int y0, int r0, int r1)
 {
@@ -577,11 +891,44 @@ static void term_draw(struct axgui_fb *fb, struct term_state *t, int x0,
         int base = t->hist_count - t->scroll_off;
         for (r = r0; r <= r1; r++)
         {
-            axgui_text_cell(fb, (char *)term_line_at(t, base + r), t->cols, x0,
-                            y0 + r * FONT_HEIGHT, C_FG, C_BG);
+            const struct term_cell *row = term_line_at(t, base + r);
+            int c;
+            for (c = 0; c < t->cols; c++)
+            {
+                const struct term_cell *cell = &row[c];
+                uint32_t fg = term_color_resolve(cell->fg, 1);
+                uint32_t bg = term_color_resolve(cell->bg, 0);
+                int cx = x0 + c * FONT_WIDTH;
+                int cy = y0 + r * FONT_HEIGHT;
+                if (cell->attr & TERM_ATTR_BOLD)
+                {
+                    if (cell->fg < 8)
+                    {
+                        fg = term_color_resolve((uint8_t)(cell->fg + 8), 1);
+                    }
+                    else if (cell->fg != TERM_COL_DEFAULT)
+                    {
+                        /* Brighten cube/gray colors toward white. */
+                        uint32_t rr = (fg >> 16) & 0xFFu, gg = (fg >> 8) & 0xFFu, bb = fg & 0xFFu;
+                        rr += (255 - rr) / 4; gg += (255 - gg) / 4; bb += (255 - bb) / 4;
+                        fg = (rr << 16) | (gg << 8) | bb;
+                    }
+                }
+                if (cell->attr & TERM_ATTR_DIM)
+                    fg = term_shade(fg, 60);
+                if (cell->attr & TERM_ATTR_REVERSE)
+                {
+                    uint32_t tmp = fg;
+                    fg = bg;
+                    bg = tmp;
+                }
+                axgui_glyph(fb, cell->ch, cx, cy, fg, bg);
+                if (cell->attr & TERM_ATTR_UNDERLINE)
+                    axgui_fill(fb, cx, cy + FONT_HEIGHT - 1, FONT_WIDTH, 1, fg);
+            }
         }
     }
-    if (t->scroll_off == 0 && t->cx >= 0 && t->cx < t->cols &&
+    if (t->cursor_visible && t->scroll_off == 0 && t->cx >= 0 && t->cx < t->cols &&
         t->cy >= r0 && t->cy <= r1)
     {
         axgui_fill(fb, x0 + t->cx * FONT_WIDTH, y0 + t->cy * FONT_HEIGHT,
