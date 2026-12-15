@@ -20,7 +20,11 @@ CPU exception) the kernel enters the bugcheck state:
    vector + error code, RIP/RSP/RBP/RFLAGS, CR0–CR4, fault address, CPU,
    thread, GP register dump, stack trace (when available), and the tail
    of the in-memory kernel log ring.
-6. Render the on-screen bugcheck (PR3+).
+6. Render the on-screen bugcheck with direct framebuffer writes
+   (independent of the normal console/compositor; mirrors into the
+   virtio-gpu backing when virtio-gpu owns the scanout). `debug=0`
+   shows the friendly production screen with the boot logo;
+   `debug=1` shows the detailed developer screen.
 7. Halt. PR10 adds: crash dump to the axfs2 root partition, a
    notice delay, then automatic restart.
 
@@ -43,6 +47,14 @@ never recurses into capture/reporting.
 Software codes are small constants (`AX_BUGCHECK_PANIC=0x1`,
 `AX_BUGCHECK_ASSERT=0x2`, …). CPU exceptions use
 `0x1000 + vector`, printed as `AX_BUGCHECK_0x%08X`.
+
+## Testing
+
+`bugtest=panic` or `bugtest=div0` on the kernel command line
+(`config/axboot.cfg`) spawns a thread that deliberately faults a few
+seconds after boot — `panic` exercises `bugcheck_fatal`, `div0`
+exercises the kernel-exception path (vector 0). Verified in QEMU for
+both screen modes, GOP and virtio-gpu scanout.
 
 ## What bugcheck may not use
 
