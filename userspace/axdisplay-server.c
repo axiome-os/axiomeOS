@@ -172,6 +172,7 @@ struct surface {
     int fullscreen; /* decoration-free, covers scanout, hides topbar */
     int panel;      /* DE panel strip surface (axpanel), no decorations */
     int focused;
+    int content_valid; /* client painted+damaged since last attach */
     int dragging;
     int drag_ox, drag_oy;
     int dead;
@@ -241,6 +242,11 @@ static long g_sess_pid = -1;     /* pid of oobe/login/USER axterm */
 static long g_sess_uid = -1;
 static long g_sess_gid = -1;
 static long g_sess_retry_at = 0;
+/* Slot of the previous session child's surface retained on screen
+   across a stage transition (freed when the replacement attaches, or
+   on entering the desktop). Keeping it avoids compositing the bare
+   desktop between OOBE and login. */
+static int g_sess_stale_idx = -1;
 /* DE panel process (axpanel): top strip + menu, separate client. */
 static long g_panel_pid = -1;
 static long g_panel_retry_at = 0;
@@ -335,6 +341,13 @@ static void surface_focus(int idx)
 {
     if (idx < 0 || idx >= MAX_SURFACES || !g_surfaces[idx].used)
         return;
+    /* Already focused: no-op. The motion path used to call this per
+       mouse packet, and the unconditional z-bump + g_full_render below
+       forced a full composite + full-screen flip for every cursor move
+       (the login/OOBE cursor lag; measured 22 full renders for 10
+       mouse moves, zero dirty-rect presents). */
+    if (idx == g_focus_idx && g_surfaces[idx].focused)
+        return;
     for (int i = 0; i < MAX_SURFACES; i++)
     {
         int nf = (i == idx);
@@ -361,8 +374,15 @@ static void send_pointer_event(struct surface *target, uint16_t opcode,
     axw_send_event(target->id, opcode, args, 3);
 }
 
+static int fullscreen_top(void);
+
 static int surface_find_at(int x, int y)
 {
+    /* A fullscreen surface is modal: it owns every pointer event,
+       including over the top strip where the (hidden) panel sits. */
+    int fs = fullscreen_top();
+    if (fs >= 0)
+        return fs;
     int best = -1;
     uint32_t best_z = 0;
     for (int i = 0; i < MAX_SURFACES; i++)
@@ -585,6 +605,7 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
 
     struct surface *s = surface_find(surface_id);
     int created = 0;
+    int first_attach;
     if (!s)
     {
         /* Create the surface now that a buffer is being attached. */
@@ -604,6 +625,26 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     struct buffer *b = buffer_find(buffer_id);
     if (!b)
         return;
+    /* First attach = no buffer was bound before. Surfaces pre-allocated
+       by SET_TITLE/SET_FULLSCREEN (axmui declares both before attach)
+       have buffer_id 0 here, so the old created-only check never
+       auto-focused new windows (typing into a fresh terminal/login did
+       nothing until the mouse moved over it). */
+    first_attach = (s->buffer_id == 0);
+    /* A retained stale session surface (previous OOBE/login kept on
+       screen across the transition) is freed only now that its
+       replacement attached — the desktop never flashes between stages. */
+    if (first_attach && g_sess_stale_idx >= 0 &&
+        g_sess_stale_idx != (int)(s - g_surfaces) &&
+        (s->fullscreen || (g_sess_pid > 0 && s->pid == g_sess_pid)))
+    {
+        struct surface *stale = &g_surfaces[g_sess_stale_idx];
+        struct buffer *sb = buffer_find(stale->buffer_id);
+        surface_free(stale);
+        if (sb)
+            buffer_free(sb);
+        g_sess_stale_idx = -1;
+    }
 
     s->buffer_id = buffer_id;
     if (created)
@@ -643,7 +684,7 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         s->y = 0;
         s->z = g_next_z++;
     }
-    if (created && !s->panel)
+    if (first_attach && !s->panel)
     {
         /* Focus the newest surface immediately: without this, keyboard
            input goes nowhere until the user first moves/clicks the
@@ -654,11 +695,15 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         surface_focus((int)(s - g_surfaces));
     }
     s->frame_dirty = 1;
-    s->dirty = 1;
-    s->dirty_x = 0;
-    s->dirty_y = 0;
-    s->dirty_w = b->width;
-    s->dirty_h = b->height;
+    /* Do not composite the fresh buffer yet: it is zeroed until the
+       client paints. DAMAGE/COMMIT (which follow the paint) mark the
+       content valid; until then only the frame (decorated) or the
+       window background shows. Compositing the zeroed buffer here was
+       the black flash/bar on every resize step. */
+    s->dirty = 0;
+    s->dirty_w = 0;
+    s->dirty_h = 0;
+    s->content_valid = 0;
     /* A surface just attached: the spawned process is now running. */
     g_spawn_pending = 0;
     g_need_render = 1;
@@ -704,6 +749,7 @@ static void handle_damage(uint32_t sender_id, const uint32_t *args, int nargs)
         s->dirty_h = h;
     }
     s->dirty = 1;
+    s->content_valid = 1; /* damage implies the client painted it */
     g_need_render = 1;
 }
 
@@ -717,6 +763,8 @@ static void handle_commit(uint32_t sender_id, const uint32_t *args, int nargs)
     if (!s)
         return;
     s->dirty = 1;
+    if (s->dirty_w > 0 && s->dirty_h > 0)
+        s->content_valid = 1;
     g_need_render = 1;
 }
 
@@ -860,7 +908,10 @@ static void handle_set_panel(uint32_t sender_id)
     s->y = 0;
     s->z = g_next_z++;
     /* If the panel grabbed keyboard focus by attaching first (boot
-       race with OOBE/login), hand focus to the topmost real window. */
+       race with OOBE/login), hand focus to the topmost real window.
+       Fix the per-surface focused flags too, not just g_focus_idx:
+       title-bar colour reads s->focused, and the panel staying marked
+       focused left real windows permanently unfocused-looking. */
     if (g_focus_idx == (int)(s - g_surfaces))
     {
         int best = -1;
@@ -876,9 +927,15 @@ static void handle_set_panel(uint32_t sender_id)
                 best_z = t->z;
             }
         }
+        s->focused = 0;
+        s->frame_dirty = 1;
         g_focus_idx = best;
         if (best >= 0)
+        {
+            g_surfaces[best].focused = 1;
+            g_surfaces[best].frame_dirty = 1;
             g_surfaces[best].z = g_next_z++;
+        }
     }
     s->frame_dirty = 1;
     g_full_render = 1;
@@ -919,6 +976,10 @@ static void reap_dead_clients(void)
         int dead = 0;
         int pid;
         if (!s->used || s->pid <= 0)
+            continue;
+        /* Retained stale session surface: its owner is gone by design
+           (frame held across the transition); do not reap it here. */
+        if (i == g_sess_stale_idx)
             continue;
         /* The session/panel drivers own reaping their children (they
            need the exit); the generic reaper must not consume it first. */
@@ -965,6 +1026,11 @@ static void reap_dead_clients(void)
             hint = (long)((b->id >> 16) & 0x7FFFu);
             if (hint <= 0)
                 continue;
+            /* The retained stale session surface's buffer must survive
+               until its replacement attaches. */
+            if (g_sess_stale_idx >= 0 && g_surfaces[g_sess_stale_idx].used &&
+                g_surfaces[g_sess_stale_idx].buffer_id == b->id)
+                continue;
             for (j = 0; j < nps && j < 64; j++)
                 if (ps[j].pid == (int)hint && ps[j].state != PROC_ZOMBIE)
                     alive = 1;
@@ -979,7 +1045,7 @@ static void reap_dead_clients(void)
 static void blit_buffer_to_fb(struct axgui_fb *dst, struct buffer *b,
                               int32_t dx, int32_t dy,
                               int32_t sx, int32_t sy,
-                              int32_t cw, int32_t ch)
+                              int32_t cw, int32_t ch, int skip_black)
 {
     if (!b || !b->map || cw <= 0 || ch <= 0)
         return;
@@ -987,8 +1053,25 @@ static void blit_buffer_to_fb(struct axgui_fb *dst, struct buffer *b,
     {
         uint32_t *srow = (uint32_t *)(b->map + (size_t)(sy + row) * b->pitch);
         uint32_t *drow = &dst->px[(size_t)(dy + row) * (dst->pitch / 4) + (size_t)dx];
-        for (int32_t col = 0; col < cw; col++)
-            drow[col] = srow[col];
+        if (skip_black)
+        {
+            /* Panel surfaces: pure-black pixels are (zero-initialised)
+               buffer area the panel never painted. Treat them as
+               transparent so the menu dropdown does not black out the
+               desktop/windows around it. The panel palette never uses
+               pure black. */
+            for (int32_t col = 0; col < cw; col++)
+            {
+                uint32_t v = srow[col];
+                if (v)
+                    drow[col] = v;
+            }
+        }
+        else
+        {
+            for (int32_t col = 0; col < cw; col++)
+                drow[col] = srow[col];
+        }
     }
 }
 
@@ -998,18 +1081,26 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
         return;
     if (s->fullscreen || s->panel)
     {
-        /* Decoration-free: buffer pixels at surface origin, clipped. */
+        /* Decoration-free: buffer pixels at surface origin, clipped.
+           Until the client damages after attach the buffer is still
+           zeroed: skip it (fullscreen shows the axmui clear colour
+           instead of a black flash; the panel shows what is beneath). */
         struct buffer *b = buffer_find(s->buffer_id);
-        if (b && b->map)
+        if (b && b->map && s->content_valid)
         {
             int cw = (int)b->width, ch = (int)b->height;
             if (cw > (int)dst->w - s->x) cw = (int)dst->w - s->x;
             if (ch > (int)dst->h - s->y) ch = (int)dst->h - s->y;
             if (cw > 0 && ch > 0)
-                blit_buffer_to_fb(dst, b, s->x, s->y, 0, 0, cw, ch);
+                blit_buffer_to_fb(dst, b, s->x, s->y, 0, 0, cw, ch,
+                                  s->panel);
             s->dirty = 0;
             s->dirty_w = 0;
             s->dirty_h = 0;
+        }
+        else if (s->fullscreen && !s->content_valid)
+        {
+            axgui_fill(dst, 0, 0, (int)dst->w, (int)dst->h, D_BAR);
         }
         s->frame_dirty = 0;
         return;
@@ -1052,7 +1143,7 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
     int content_h = (int)s->h;
 
     struct buffer *b = buffer_find(s->buffer_id);
-    if (b && b->map)
+    if (b && b->map && s->content_valid)
     {
         int cw = content_w, ch = content_h;
         int sx = 0, sy = 0;
@@ -1065,7 +1156,7 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
         if (cw > (int)b->width - sx) cw = (int)b->width - sx;
         if (ch > (int)b->height - sy) ch = (int)b->height - sy;
         if (cw > 0 && ch > 0)
-            blit_buffer_to_fb(dst, b, content_x, content_y, sx, sy, cw, ch);
+            blit_buffer_to_fb(dst, b, content_x, content_y, sx, sy, cw, ch, 0);
         s->dirty = 0;
         s->dirty_w = 0;
         s->dirty_h = 0;
@@ -1083,7 +1174,7 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
 static void blit_dirty_surface(struct surface *s)
 {
     struct buffer *b = buffer_find(s->buffer_id);
-    if (!b || !b->map)
+    if (!b || !b->map || !s->content_valid)
     {
         s->dirty = 0;
         s->dirty_w = 0;
@@ -1117,7 +1208,8 @@ static void blit_dirty_surface(struct surface *s)
         if (dest_y + dh > (int32_t)scanout.h) dh = (int32_t)scanout.h - dest_y;
         if (dw > 0 && dh > 0)
         {
-            blit_buffer_to_fb(&scanout, b, dest_x, dest_y, dx, dy, dw, dh);
+            blit_buffer_to_fb(&scanout, b, dest_x, dest_y, dx, dy, dw, dh,
+                              s->panel);
             dmg_add(dest_x, dest_y, dw, dh);
         }
     }
@@ -1180,6 +1272,16 @@ static void render_frame(void)
             struct surface *s = &g_surfaces[i];
             if (!s->used || s->dead)
                 continue;
+            /* Surfaces hidden under a fullscreen surface must not force
+               full composites: the fs-only composite branch never
+               cleared their frame_dirty (the panel's, set at attach),
+               so every render while login/OOBE was up went full —
+               full-screen composite + flip per mouse move. When the
+               fullscreen surface goes away, surface_free sets
+               g_full_render, forcing one full composite that redraws
+               everything underneath anyway. */
+            if (fs_top >= 0 && i != fs_top)
+                continue;
             if (s->frame_dirty)
             {
                 need_full = 1;
@@ -1188,18 +1290,28 @@ static void render_frame(void)
             if (!s->dirty)
                 continue;
             /* A dirty surface overlapped by a higher one cannot use
-               the clipped path (z-order would break). */
+               the clipped path (z-order would break). Use each
+               surface's real rect (panel/fullscreen are decoration-free;
+               inflating them by frame sizes made the panel's 1s clock
+               damage "overlap" every window and force full composites). */
             int fx = s->x, fy = s->y;
-            int fw = (int)s->w + FRAME_X * 2;
-            int fh = FRAME_TOP + (int)s->h + FRAME_BOT;
+            int fw = (s->panel || s->fullscreen) ? (int)s->w
+                                                 : (int)s->w + FRAME_X * 2;
+            int fh = (s->panel || s->fullscreen)
+                         ? (int)s->h
+                         : FRAME_TOP + (int)s->h + FRAME_BOT;
             for (int j = 0; j < MAX_SURFACES; j++)
             {
                 struct surface *t = &g_surfaces[j];
                 if (!t->used || t->dead || t->z <= s->z)
                     continue;
                 int tx = t->x, ty = t->y;
-                int tw = (int)t->w + FRAME_X * 2;
-                int th = FRAME_TOP + (int)t->h + FRAME_BOT;
+                int tw = (t->panel || t->fullscreen)
+                             ? (int)t->w
+                             : (int)t->w + FRAME_X * 2;
+                int th = (t->panel || t->fullscreen)
+                             ? (int)t->h
+                             : FRAME_TOP + (int)t->h + FRAME_BOT;
                 if (fx < tx + tw && tx < fx + fw &&
                     fy < ty + th && ty < fy + fh)
                 {
@@ -1228,6 +1340,12 @@ static void render_frame(void)
     if (fs_top >= 0)
     {
         composite_surface(&scanout, &g_surfaces[fs_top]);
+        /* Hidden surfaces were not composited; clear their frame_dirty
+           so they cannot force full composites on every later render
+           (see the need_full skip above). Losing fullscreen forces a
+           full composite via surface_free's g_full_render. */
+        for (int i = 0; i < MAX_SURFACES; i++)
+            g_surfaces[i].frame_dirty = 0;
     }
     else
     {
@@ -1441,9 +1559,7 @@ static void poll_panel(void)
     }
 }
 
-/* Free a session child's surface+buffer immediately on exit, instead
-   of leaving its last frame composited until the 1s reaper tick
-   (which reads as screen blink between OOBE/login/session). */
+/* Free a session child's surface+buffer by owner pid. */
 static void sess_free_surface(long pid)
 {
     int i;
@@ -1461,6 +1577,40 @@ static void sess_free_surface(long pid)
     }
 }
 
+/* Retain a departing session child's surface on screen (its last frame
+   remains composited) until the replacement stage attaches. Freeing it
+   immediately composited the bare desktop between OOBE and login. */
+static void sess_retain_stale(long pid)
+{
+    int i;
+    g_sess_stale_idx = -1;
+    for (i = 0; i < MAX_SURFACES; i++)
+    {
+        if (g_surfaces[i].used && g_surfaces[i].pid == pid)
+        {
+            g_sess_stale_idx = i;
+            break;
+        }
+    }
+}
+
+/* Panel "Log out": desktop session ends, login respawns. The desktop
+   stays up until the login surface attaches fullscreen over it. */
+static void handle_panel_logout(uint32_t sender_id)
+{
+    struct surface *s = surface_find(sender_id);
+    uint32_t margs[1];
+    if (!s || !s->panel || g_sess_kind != SESS_USER)
+        return;
+    g_sess_kind = SESS_LOGIN;
+    g_sess_uid = -1;
+    g_sess_gid = -1;
+    g_sess_retry_at = (long)time(0);
+    margs[0] = s->id;
+    axw_send_event(s->id, AXW_PANEL_CLOSE_MENU, margs, 1);
+    printf("axdisplay: panel logout -> login\n");
+}
+
 /* Drive OOBE -> login -> user session -> login. Called every frame;
    only acts on transitions (process exit or retry time reached). */
 static void poll_session(void)
@@ -1474,36 +1624,49 @@ static void poll_session(void)
         if (q != g_sess_pid)
             return;
         kind = g_sess_kind;
-        sess_free_surface(g_sess_pid);
-        g_sess_pid = -1;
-        g_spawn_pending = 0;
-        if (kind == SESS_USER)
         {
-            g_sess_uid = -1;
-            g_sess_gid = -1;
-            g_sess_kind = SESS_LOGIN;
-            g_sess_retry_at = now;
-        }
-        else if (kind == SESS_OOBE)
-        {
-            g_sess_retry_at = now + 1;
-        }
-        else /* SESS_LOGIN */
-        {
-            long uid, gid;
-            if (st == 0 && read_session_file(&uid, &gid))
+            long old_pid = g_sess_pid;
+            g_sess_pid = -1;
+            g_spawn_pending = 0;
+            if (kind == SESS_OOBE)
             {
-                g_sess_uid = uid;
-                g_sess_gid = gid;
-                g_sess_kind = SESS_USER; /* set before spawn: guard */
-                if (spawn_client_now("Terminal", "axterm", 0, uid, gid))
-                {
-                    g_sess_pid = g_last_spawn_pid;
-                    return;
-                }
+                /* Keep the setup frame on screen and spawn login right
+                   away (next poll iteration): no desktop flash between
+                   the two fullscreen stages. */
+                sess_retain_stale(old_pid);
                 g_sess_kind = SESS_LOGIN;
+                g_sess_retry_at = now;
             }
-            g_sess_retry_at = now + 1;
+            else if (kind == SESS_LOGIN)
+            {
+                long uid, gid;
+                if (st == 0 && read_session_file(&uid, &gid))
+                {
+                    g_sess_uid = uid;
+                    g_sess_gid = gid;
+                    /* Desktop session: deliberately NO auto-started
+                       terminal. The login surface is freed now (the
+                       desktop appearing IS the transition), and the
+                       panel launches terminals as the session user.
+                       Closing a terminal therefore stays on the desktop
+                       instead of bouncing back to login. */
+                    g_sess_kind = SESS_USER;
+                    sess_free_surface(old_pid);
+                }
+                else
+                {
+                    sess_retain_stale(old_pid);
+                    g_sess_retry_at = now; /* respawn login immediately */
+                }
+            }
+            else /* SESS_USER has no session process; defensive only */
+            {
+                sess_free_surface(old_pid);
+                g_sess_uid = -1;
+                g_sess_gid = -1;
+                g_sess_kind = SESS_LOGIN;
+                g_sess_retry_at = now;
+            }
         }
         return;
     }
@@ -1550,7 +1713,9 @@ static int handle_click(int x, int y, long now)
         int si0 = surface_find_at(x, y);
         if (si0 >= 0 && g_surfaces[si0].panel)
         {
-            surface_focus(si0);
+            /* Panel clicks never take keyboard focus (it has no text
+               input; stealing focus here stranded typing in the
+               window below until the next click). */
             return 1;
         }
         if (psi >= 0)
@@ -1606,8 +1771,13 @@ static int handle_click(int x, int y, long now)
             g_resize_orig_y = s->y;
             g_resize_orig_w = s->w;
             g_resize_orig_h = s->h;
-            g_resize_sent_w = s->w;
-            g_resize_sent_h = s->h;
+            {
+                /* "Sent" tracks the CLIENT BUFFER size (what a CONFIGURE
+                   would change), which mid-preview differs from s->w/h. */
+                struct buffer *rb = buffer_find(s->buffer_id);
+                g_resize_sent_w = rb ? rb->width : s->w;
+                g_resize_sent_h = rb ? rb->height : s->h;
+            }
             g_resize_cur_x = s->x;
             g_resize_cur_w = s->w;
             g_resize_cur_h = s->h;
@@ -1796,6 +1966,9 @@ int main(int argc, char **argv)
                     case AXW_SURFACE_SET_PANEL:
                         handle_set_panel(hdr.sender_id);
                         break;
+                    case AXW_PANEL_LOGOUT:
+                        handle_panel_logout(hdr.sender_id);
+                        break;
                     default:
                         break;
                 }
@@ -1856,6 +2029,14 @@ int main(int argc, char **argv)
                                                g_cursor_y - coy, g_cursor_btn);
                         }
                         g_hover_idx = hit_si;
+                        /* Focus on pointer ENTRY only (once per surface
+                           entered), not per motion packet. Per-packet
+                           surface_focus set g_full_render every move,
+                           forcing a full composite + 4MB flip for each
+                           cursor step (login/OOBE lag). Clicks still
+                           focus via handle_click. */
+                        if (hit && !hit->panel)
+                            surface_focus(hit_si);
                     }
 
                     /* Surface-local coords (subtract frame offset). */
@@ -1868,12 +2049,10 @@ int main(int argc, char **argv)
                             lx = g_cursor_x - cox;
                             ly = g_cursor_y - coy;
                         }
-                        /* Crossing the panel strip must not steal
-                           keyboard focus from the window below; the
-                           panel takes focus only on an explicit click
-                           (handle_click panel branch). */
-                        if (!hit->panel)
-                            surface_focus(hit_si);
+                        /* No focus change on plain motion (see the
+                           enter-transition focus above); the panel
+                           strip in particular must never steal
+                           keyboard focus from the window below. */
                     }
 
                     /* Wheel step -> AXW_POINTER_AXIS (+1 = up/back). */
@@ -1941,32 +2120,22 @@ int main(int argc, char **argv)
                                 g_resize_cur_x = nx;
                                 g_resize_cur_w = (uint32_t)nw;
                                 g_resize_cur_h = (uint32_t)nh;
-                                /* Apply + send only at throttle steps: the
-                                   surface size must never run ahead of the
-                                   client buffer mid-drag (interim frames
-                                   then composite a mismatched frame/buffer
-                                   pair and tear). Sub-step motion keeps the
-                                   last sent geometry; release sends final. */
-                                {
-                                    int dw = (int)nw - (int)g_resize_sent_w;
-                                    int dh = (int)nh - (int)g_resize_sent_h;
-                                    if (dw < 0) dw = -dw;
-                                    if (dh < 0) dh = -dh;
-                                    if (dw >= 16 || dh >= 16)
-                                    {
-                                        uint32_t cargs[3] = { w->id, (uint32_t)nw,
-                                                              (uint32_t)nh };
-                                        w->w = (uint32_t)nw;
-                                        w->h = (uint32_t)nh;
-                                        w->x = nx;
-                                        w->frame_dirty = 1;
-                                        g_need_render = 1;
-                                        axw_send_event(w->id, AXW_SURFACE_CONFIGURE,
-                                                       cargs, 3);
-                                        g_resize_sent_w = (uint32_t)nw;
-                                        g_resize_sent_h = (uint32_t)nh;
-                                    }
-                                }
+                                /* Live preview only: move the FRAME to the
+                                   drag target (composite clips the still-old
+                                   buffer inside it, the grown body shows
+                                   window background), but do NOT realloc the
+                                   client mid-drag. Sending CONFIGURE at
+                                   every 16px step made clients
+                                   shm_create+zero+attach per step and the
+                                   server composited each fresh zeroed
+                                   buffer before the client painted it —
+                                   the blinking/black-bar height resize.
+                                   One final CONFIGURE goes out on release. */
+                                w->w = (uint32_t)nw;
+                                w->h = (uint32_t)nh;
+                                w->x = nx;
+                                w->frame_dirty = 1;
+                                g_need_render = 1;
                             }
                         }
                         else if (g_drag_idx >= 0 && g_drag_idx < MAX_SURFACES)
@@ -2002,14 +2171,15 @@ int main(int argc, char **argv)
                         struct surface *w = &g_surfaces[g_resize_idx];
                         if (w->used &&
                             (g_resize_cur_w != g_resize_sent_w ||
-                             g_resize_cur_h != g_resize_sent_h ||
-                             g_resize_cur_x != w->x))
+                             g_resize_cur_h != g_resize_sent_h))
                         {
+                            /* Frame geometry is already at the release
+                               target (live preview); tell the client to
+                               realloc its buffer exactly once. Dragging
+                               back to the start size sends nothing, so the
+                               client never reflows at intermediate sizes. */
                             uint32_t cargs[3] = { w->id, g_resize_cur_w,
                                                   g_resize_cur_h };
-                            w->w = g_resize_cur_w;
-                            w->h = g_resize_cur_h;
-                            w->x = g_resize_cur_x;
                             w->frame_dirty = 1;
                             g_need_render = 1;
                             axw_send_event(w->id, AXW_SURFACE_CONFIGURE, cargs, 3);
