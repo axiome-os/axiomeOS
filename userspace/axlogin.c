@@ -151,7 +151,27 @@ static void on_login_key(axmui_view_t *sender, uint32_t kc, void *ud){
 }
 
 int main(int argc, char **argv){
-    (void)argc;(void)argv;
+    /* --wait: preloaded by the display server during OOBE. The exec /
+       load cost is already paid; block until the server signals the
+       stage switch (/var/run/gui-stage appears), then proceed. Bounded
+       so a stale preload can never hang the login forever. */
+    {
+        int ai;
+        for(ai=1;ai<argc;ai++){
+            if(strcmp(argv[ai],"--wait")==0){
+                int waited_ms=0;
+                for(;;){
+                    struct stat st;
+                    if(stat("/var/run/gui-stage",&st)==0) break;
+                    if(waited_ms>=120000) break;
+                    axgui_msleep(10);
+                    waited_ms+=10;
+                }
+                unlink("/var/run/gui-stage");
+                break;
+            }
+        }
+    }
 
     g_app=axmui_app_create();
     if(!g_app) return 1;
