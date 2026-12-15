@@ -1,5 +1,6 @@
 #include "stdio.h"
 #include "syscall.h"
+#include "unistd.h"
 #include "string.h"
 #include "stdlib.h"
 #include <stdarg.h>
@@ -14,7 +15,11 @@ static int outlen = 0;
    against a transactional filesystem costs a superblock commit
    each. On terminals/pipes keep the historical flush-per-call
    behavior so prompts and interleaved output stay immediate.
-   Detection is cached: fstat(1) succeeds only for FD_VNODE fds. */
+   Detection is cached: isatty(1) (TCGETS probe: console + PTY slaves
+   answer, regular files do not) wins first — PTY slaves are FD_VNODE
+   devfs fds, so an fstat-success test alone misclassifies them as
+   regular files and interactive shells on a PTY would buffer their
+   prompts/echo until exit. */
 static int s_out_is_file = -1;
 static int out_is_file(void)
 {
@@ -26,8 +31,11 @@ static int out_is_file(void)
            libc kernel boundary on both targets (stubbed on host,
            where it fails and we fall back to unbuffered). */
         struct stat st;
-        s_out_is_file =
-            (ax_syscall6(SYS_FSTAT, 1, (long)&st, 0, 0, 0, 0) >= 0) ? 1 : 0;
+        if (isatty(1))
+            s_out_is_file = 0;
+        else
+            s_out_is_file =
+                (ax_syscall6(SYS_FSTAT, 1, (long)&st, 0, 0, 0, 0) >= 0) ? 1 : 0;
     }
     return s_out_is_file;
 }
