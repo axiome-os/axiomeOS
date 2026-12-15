@@ -10,6 +10,7 @@
 #include "syscall.h"
 #include "drm/drm_ioctl.h"
 #include "signal.h"
+#include "errno.h"
 #include "stdio.h"
 #include "string.h"
 #include "stdlib.h"
@@ -490,6 +491,13 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         s = surface_alloc(surface_id, -1);
         if (!s)
             return;
+        /* Client object ids encode the owner pid ((pid & 0x7FFF) << 16,
+           see libaxw axw_connection_create); recover it for liveness
+           reaping until the kernel stamps connection identity. */
+        {
+            long hint = (long)((surface_id >> 16) & 0x7FFFu);
+            s->pid = hint > 0 ? hint : -1;
+        }
         if (g_pending_title[0])
         {
             strncpy(s->title, g_pending_title, sizeof(s->title) - 1);
@@ -624,6 +632,78 @@ static void handle_buffer_destroy(uint32_t sender_id)
     if (b)
         buffer_free(b);
     g_need_render = 1;
+}
+
+/* Reclaim surfaces/buffers whose owner process exited. Runs at most
+   once per second. Our own spawned children are reaped via waitpid;
+   externally spawned clients are detected through the ps table. The
+   pid comes from the object-id hint recorded at attach time; a hint of
+   0 (degenerate id) disables reaping for that surface. */
+static void reap_dead_clients(void)
+{
+    static long last_reap = 0;
+    long now = (long)time(0);
+    struct proc_info ps[64];
+    int nps, i;
+    if (now == last_reap)
+        return;
+    last_reap = now;
+    nps = sys_ps(ps, 64);
+    for (i = 0; i < MAX_SURFACES; i++)
+    {
+        struct surface *s = &g_surfaces[i];
+        int dead = 0;
+        int pid;
+        if (!s->used || s->pid <= 0)
+            continue;
+        pid = (int)s->pid;
+        {
+            int st = 0;
+            long q;
+            errno = 0;
+            q = sys_waitpid_nb(pid, &st);
+            if (q == pid)
+                dead = 1; /* our child, just reaped */
+            else if (q < 0 && nps >= 0)
+            {
+                int alive = 0;
+                int j;
+                for (j = 0; j < nps && j < 64; j++)
+                    if (ps[j].pid == pid && ps[j].state != PROC_ZOMBIE)
+                        alive = 1;
+                if (!alive)
+                    dead = 1;
+            }
+        }
+        if (dead)
+        {
+            struct buffer *b = buffer_find(s->buffer_id);
+            surface_free(s);
+            if (b)
+                buffer_free(b);
+            g_need_render = 1;
+        }
+    }
+    /* Orphan buffers whose owner vanished before/without attaching. */
+    if (nps >= 0)
+    {
+        for (i = 0; i < MAX_BUFFERS; i++)
+        {
+            struct buffer *b = &g_buffers[i];
+            long hint;
+            int alive = 0, j;
+            if (!b->used)
+                continue;
+            hint = (long)((b->id >> 16) & 0x7FFFu);
+            if (hint <= 0)
+                continue;
+            for (j = 0; j < nps && j < 64; j++)
+                if (ps[j].pid == (int)hint && ps[j].state != PROC_ZOMBIE)
+                    alive = 1;
+            if (!alive)
+                buffer_free(b);
+        }
+    }
 }
 
 /* ---- rendering ---- */
@@ -1416,9 +1496,8 @@ int main(int argc, char **argv)
             prev_btn = g_cursor_btn;
         }
 
-        /* Reap: check if any client process exited.
-           We track surfaces by creation order; a dead surface stays
-           until the user clicks its close button. */
+        /* Reap surfaces/buffers of exited client processes. */
+        reap_dead_clients();
 
         /* Clock tick. */
         {
