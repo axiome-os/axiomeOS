@@ -126,7 +126,12 @@ static void on_admin_toggle(axmui_view_t *v, void *ud){
     if(cb) g_admin=cb->checked;
 }
 
-static void on_close_key(axmui_view_t *sender, void *ud){
+static void on_close_key(axmui_view_t *sender, uint32_t kc, void *ud){
+    (void)sender;(void)kc;(void)ud;
+    if(g_app) g_app->running=0;
+}
+
+static void on_close_click(axmui_view_t *sender, void *ud){
     (void)sender;(void)ud;
     if(g_app) g_app->running=0;
 }
@@ -149,7 +154,7 @@ int main(int argc,char **argv){
                          "</div></div>";
         axmui_window_set_html(g_win, html, "");
         axmui_view_t *closeBtn=axmui_view_find(axmui_window_root(g_win),"close");
-        if(closeBtn) axmui_view_on_click(closeBtn, on_close_key, NULL);
+        if(closeBtn) axmui_view_on_click(closeBtn, on_close_click, NULL);
         axmui_window_on_key(g_win, on_close_key, NULL);
         axmui_app_run(g_app, argc, argv, "axoobe");
         return 0;

@@ -98,9 +98,11 @@ static void on_login_click(axmui_view_t *v, void *ud){
     do_login();
 }
 
-static void on_login_key(axmui_view_t *sender, void *ud){
+static void on_login_key(axmui_view_t *sender, uint32_t kc, void *ud){
     (void)sender;(void)ud;
-    if(g_app) g_app->running=0;
+    /* Only Escape abandons login; other unhandled keys (arrows, F-keys)
+       must not exit the login window. */
+    if(kc==27 && g_app) g_app->running=0;
 }
 
 int main(int argc, char **argv){

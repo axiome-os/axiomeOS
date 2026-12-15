@@ -76,6 +76,7 @@ typedef struct axmui_window axmui_window_t;
 typedef struct axmui_app axmui_app_t;
 
 typedef void (*axmui_callback_t)(axmui_view_t *sender, void *userdata);
+typedef void (*axmui_key_callback_t)(axmui_view_t *sender, uint32_t keycode, void *userdata);
 typedef void (*axmui_draw_fn_t)(struct axgui_fb *fb, axmui_view_t *view, void *ud);
 
 /* ------------------------------------------------------------------ */
@@ -225,8 +226,9 @@ struct axmui_window {
     int pool_used;
     /* raw storage for window */
     struct axgui_fb fb;
-    /* window-level key handler (e.g. axinfo any-key-to-close) */
-    axmui_callback_t on_key;
+    /* window-level key handler for keys not consumed by the focused view;
+       receives the keycode so apps can act on specific keys (Esc) only */
+    axmui_key_callback_t on_key;
     void *on_key_data;
 };
 
@@ -1607,7 +1609,7 @@ static void axmui_window_set_html(axmui_window_t *win, const char *html, const c
 }
 
 static axmui_view_t *axmui_window_root(axmui_window_t *win){ return win? win->root:0; }
-static void axmui_window_on_key(axmui_window_t *win, axmui_callback_t cb, void *ud){ if(win){ win->on_key=cb; win->on_key_data=ud; } }
+static void axmui_window_on_key(axmui_window_t *win, axmui_key_callback_t cb, void *ud){ if(win){ win->on_key=cb; win->on_key_data=ud; } }
 
 /* attach to axw display server surface; returns when window closed */
 static int axmui_window_attach_axw(axmui_window_t *win,
@@ -1767,7 +1769,7 @@ static int axw_axmui_event_handler(struct axw_display *d,
                 }
             }
             if(!handled && win->on_key){
-                win->on_key(0, win->on_key_data);
+                win->on_key(win->focused, kc, win->on_key_data);
             }
         }
         return 0;

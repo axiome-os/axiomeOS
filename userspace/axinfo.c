@@ -21,12 +21,17 @@
 
 static axmui_app_t *g_app = 0;
 static axmui_window_t *g_win = 0;
-static int g_running = 1;
 
 static void on_close(axmui_view_t *sender, void *ud)
 {
     (void)sender; (void)ud;
-    g_running = 0;
+    if (g_app) g_app->running = 0;
+}
+
+static void on_any_key(axmui_view_t *sender, uint32_t kc, void *ud)
+{
+    (void)sender; (void)kc; (void)ud;
+    if (g_app) g_app->running = 0;
 }
 
 int main(int argc, char **argv)
@@ -97,7 +102,7 @@ int main(int argc, char **argv)
     if (btn) axmui_view_on_click(btn, on_close, NULL);
 
     /* Any key also closes */
-    axmui_window_on_key(g_win, on_close, NULL);
+    axmui_window_on_key(g_win, on_any_key, NULL);
 
     return axmui_app_run(g_app, argc, argv, "axinfo");
 }
