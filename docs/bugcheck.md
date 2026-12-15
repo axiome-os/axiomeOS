@@ -119,6 +119,39 @@ Kernel-thread liveness uses zombie detection (the fbflush thread
 blocks idle legitimately): a dead fbflush is respawned by the watchdog.
 `/bin/wdtest <ok|stall>` is the test program.
 
+## Quotas (PR10)
+
+Self-only via `sys_setquota(quota_us, period_us)` and
+`sys_setmemlimit(limit_kib)` (0 = unlimited). CPU quota is charged per
+timer tick in `sched_tick`; exhaustion parks the thread until the
+window ends (approximate at tick/quantum granularity — verified ~4×
+stretch for a 100 ms/1000 ms quota in QEMU). Memory quota caps
+resident user frames (walked table count) and is enforced in
+anonymous `mmap`. `sys_brk` is a stub in this kernel and is not
+enforced. `/proc/<pid>/status` shows `CpuQuota*`/`MemLimitKiB` when set.
+`/bin/quotatest <cpu|mem|none>` is the test program.
+I/O cgroups are out of scope (no I/O accounting layer exists).
+
+## Crash dump + automatic restart (PR10)
+
+After the serial report, bugcheck best-effort writes the full text
+report to `/var/log/bugcheck-<code>-<tsc>.dmp` on the axfs2 root
+(VFS trylock only — if the faulting context held the VFS lock the dump
+is skipped rather than deadlocking; IRQs are re-enabled for the dump
+window because the write path may block on the block-device mutex).
+It then renders the screen, waits `bugcheck.restart_delay` seconds
+(default 10, serial countdown), and reboots via `acpi_reboot()`.
+`bugcheck.restart=0` restores halt-forever (e.g. under GDB);
+`bugcheck.dump=0` skips the dump. Verified in QEMU: dump file readable
+from a clean boot (`cat /var/log/bugcheck-*.dmp`), countdown and reboot
+cycle repeat as expected.
+
+Hardware watchdog (iTCO) is intentionally not implemented: there is no
+TCO driver, and a bare `-watchdog` device without a keepalive driver
+would reset-loop a healthy kernel during development. The software
+watchdog above covers detection; add the driver when hardware
+deployment needs it.
+
 ## What bugcheck may not use
 
 No heap, no PMM, no scheduler, no mutexes/spinlocks, no VFS, no

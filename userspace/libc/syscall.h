@@ -268,6 +268,11 @@ void *brk(void *addr);
 int sys_watchdog_register(unsigned long period_ms);
 int sys_watchdog_ping(void);
 
+/* Resource quotas (SYS_SETQUOTA/SYS_SETMEMLIMIT): calling thread only,
+   0 = unlimited. CPU quota: quota_us of CPU per period_us window. */
+int sys_setquota(unsigned long quota_us, unsigned long period_us);
+int sys_setmemlimit(unsigned long limit_kib);
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path);
 long kxtunload(const char *name);

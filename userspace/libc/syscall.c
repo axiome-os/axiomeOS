@@ -331,6 +331,17 @@ int sys_watchdog_ping(void)
     return (int)ax_syscall6(SYS_WATCHDOG_PING, 0, 0, 0, 0, 0, 0);
 }
 
+int sys_setquota(unsigned long quota_us, unsigned long period_us)
+{
+    return (int)ax_syscall6(SYS_SETQUOTA, (long)quota_us, (long)period_us, 0,
+                            0, 0, 0);
+}
+
+int sys_setmemlimit(unsigned long limit_kib)
+{
+    return (int)ax_syscall6(SYS_SETMEMLIMIT, (long)limit_kib, 0, 0, 0, 0, 0);
+}
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path)
 {

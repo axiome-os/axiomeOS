@@ -153,7 +153,11 @@
 #define SYS_WATCHDOG_REGISTER 100 /* sys_watchdog_register(period_ms): 0=off */
 #define SYS_WATCHDOG_PING     101 /* sys_watchdog_ping(): feed the watchdog */
 
-#define __SYS_LAST       102   /* one past the highest number */
+/* ---- resource quotas (PR10): calling thread only ---- */
+#define SYS_SETQUOTA      102 /* setquota(quota_us, period_us): 0 quota=unlimited */
+#define SYS_SETMEMLIMIT   103 /* setmemlimit(limit_kib): 0=unlimited */
+
+#define __SYS_LAST       104   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000
