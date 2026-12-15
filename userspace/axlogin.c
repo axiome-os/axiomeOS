@@ -157,6 +157,7 @@ int main(int argc, char **argv){
     if(!g_app) return 1;
     g_win=axmui_window_create(g_app,"Login", WM_WIN_W, WM_WIN_H);
     if(!g_win) return 1;
+    axmui_window_set_fullscreen(g_win, 1);
 
     int nologin=!has_regular_user();
 

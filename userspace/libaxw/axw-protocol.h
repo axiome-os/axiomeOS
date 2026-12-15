@@ -54,6 +54,7 @@
 #define AXW_SURFACE_COMMIT             3
 #define AXW_SURFACE_SET_TRANSFORM      4
 #define AXW_SURFACE_SET_TITLE          5
+#define AXW_SURFACE_SET_FULLSCREEN     6
 /* Server -> client surface events. Kept in a range that cannot collide
    with pointer (0..5) or keyboard (0..2) opcodes seen by the same
    dispatch switch in clients: clients filter by surface id first, then

@@ -93,6 +93,11 @@ int axw_surface_commit(struct axw_surface *s);
    Title is truncated to 47 bytes by the server (title[48]). */
 int axw_surface_set_title(struct axw_surface *s, const char *title);
 
+/* Request fullscreen decoration-free scanout-sized content. The server
+   answers with AXW_SURFACE_CONFIGURE carrying the scanout size; the
+   client reallocates its buffer to that size and re-attaches. */
+int axw_surface_set_fullscreen(struct axw_surface *s, int on);
+
 /* Get the surface's wire object ID (for event filtering). */
 uint32_t axw_surface_id(struct axw_surface *s);
 

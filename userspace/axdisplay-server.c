@@ -125,6 +125,7 @@ struct surface {
     int frame_dirty; /* geometry/focus changed: needs full composite */
     char title[48];
     uint32_t z; /* stacking order: higher is on top; bumped on focus */
+    int fullscreen; /* decoration-free, covers scanout, hides topbar */
     int focused;
     int dragging;
     int drag_ox, drag_oy;
@@ -658,6 +659,51 @@ static void handle_set_title(uint32_t sender_id, const uint32_t *args, int nargs
     g_need_render = 1;
 }
 
+/* Slot index of the topmost fullscreen surface, or -1. */
+static int fullscreen_top(void)
+{
+    int best = -1;
+    uint32_t best_z = 0;
+    int i;
+    for (i = 0; i < MAX_SURFACES; i++)
+    {
+        struct surface *s = &g_surfaces[i];
+        if (s->used && !s->dead && s->fullscreen &&
+            (best < 0 || s->z > best_z))
+        {
+            best = i;
+            best_z = s->z;
+        }
+    }
+    return best;
+}
+
+static void handle_set_fullscreen(uint32_t sender_id, const uint32_t *args,
+                                  int nargs)
+{
+    struct surface *s = surface_find(sender_id);
+    int on;
+    uint32_t cargs[3];
+    if (!s || nargs < 2)
+        return;
+    on = args[1] != 0;
+    s->fullscreen = on;
+    if (on)
+    {
+        s->x = 0;
+        s->y = 0;
+        surface_focus((int)(s - g_surfaces));
+    }
+    s->frame_dirty = 1;
+    g_full_render = 1;
+    g_need_render = 1;
+    printf("axdisplay: surface %u fullscreen=%d\n", s->id, on);
+    cargs[0] = s->id;
+    cargs[1] = on ? scanout_w : WM_WIN_W;
+    cargs[2] = on ? scanout_h : WM_WIN_H;
+    axw_send_event(s->id, AXW_SURFACE_CONFIGURE, cargs, 3);
+}
+
 static void handle_buffer_destroy(uint32_t sender_id)
 {
     struct buffer *b = buffer_find(sender_id);
@@ -764,6 +810,25 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
 {
     if (!s->used)
         return;
+
+    if (s->fullscreen)
+    {
+        /* Decoration-free: buffer pixels at scanout origin, clipped. */
+        struct buffer *b = buffer_find(s->buffer_id);
+        if (b && b->map)
+        {
+            int cw = (int)b->width, ch = (int)b->height;
+            if (cw > (int)dst->w) cw = (int)dst->w;
+            if (ch > (int)dst->h) ch = (int)dst->h;
+            if (cw > 0 && ch > 0)
+                blit_buffer_to_fb(dst, b, 0, 0, 0, 0, cw, ch);
+            s->dirty = 0;
+            s->dirty_w = 0;
+            s->dirty_h = 0;
+        }
+        s->frame_dirty = 0;
+        return;
+    }
 
     int cx = s->x;
     int cy = s->y;
@@ -935,6 +1000,7 @@ static void render_frame_simple(void)
 static void render_frame(void)
 {
     static int last_menu = -1;
+    int fs_top = fullscreen_top();
     if (g_menu != last_menu)
     {
         g_full_render = 1;
@@ -942,7 +1008,7 @@ static void render_frame(void)
     }
     if (!g_full_render)
     {
-        int need_full = g_menu ? 1 : 0;
+        int need_full = (g_menu || fs_top >= 0) ? 1 : 0;
         for (int i = 0; i < MAX_SURFACES && !need_full; i++)
         {
             struct surface *s = &g_surfaces[i];
@@ -990,8 +1056,14 @@ static void render_frame(void)
         for (int x = 16; x < (int)scanout.w; x += 32)
             axgui_px(&scanout, x, y, D_BG2);
 
-    /* Composite all surfaces back-to-front by z (selection pass;
-       MAX_SURFACES is small). */
+    /* Composite surfaces back-to-front by z (selection pass;
+       MAX_SURFACES is small). A fullscreen surface owns the screen:
+       composite only it (topbar and other windows hidden). */
+    if (fs_top >= 0)
+    {
+        composite_surface(&scanout, &g_surfaces[fs_top]);
+    }
+    else
     {
         uint32_t last_z = 0;
         for (int plotted = 0; plotted < MAX_SURFACES; plotted++)
@@ -1017,11 +1089,12 @@ static void render_frame(void)
     }
 
     /* Top bar + menu (only when no fullscreen surface). */
-    int has_fullscreen = 0;
-    (void)has_fullscreen;
-    render_topbar(&scanout);
-    if (g_menu)
-        render_menu(&scanout);
+    if (fs_top < 0)
+    {
+        render_topbar(&scanout);
+        if (g_menu)
+            render_menu(&scanout);
+    }
 
     /* Draw cursor. */
     cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
@@ -1276,6 +1349,17 @@ static void poll_session(void)
 static int handle_click(int x, int y, long now)
 {
     (void)now;
+    (void)x; (void)y;
+    {
+        /* Fullscreen (login/OOBE) is modal: every click goes to it,
+           no decorations, menu, drag or resize handling. */
+        int fs = fullscreen_top();
+        if (fs >= 0)
+        {
+            surface_focus(fs);
+            return 1;
+        }
+    }
     if (y >= 0 && y < TOPBAR)
     {
         if (x >= 4 && x < 96)
@@ -1560,6 +1644,9 @@ int main(int argc, char **argv)
                     case AXW_BUFFER_DESTROY:
                         handle_buffer_destroy(hdr.sender_id);
                         break;
+                    case AXW_SURFACE_SET_FULLSCREEN:
+                        handle_set_fullscreen(hdr.sender_id, args, nargs);
+                        break;
                     default:
                         break;
                 }
@@ -1622,8 +1709,16 @@ int main(int argc, char **argv)
                     int32_t lx = 0, ly = 0;
                     if (hit)
                     {
-                        lx = g_cursor_x - (hit->x + FRAME_X);
-                        ly = g_cursor_y - (hit->y + FRAME_TOP);
+                        if (hit->fullscreen)
+                        {
+                            lx = g_cursor_x;
+                            ly = g_cursor_y;
+                        }
+                        else
+                        {
+                            lx = g_cursor_x - (hit->x + FRAME_X);
+                            ly = g_cursor_y - (hit->y + FRAME_TOP);
+                        }
                         surface_focus(hit_si);
                     }
 

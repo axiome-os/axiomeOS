@@ -222,6 +222,7 @@ struct axmui_window {
     int needs_layout;
     int needs_render;
     int closed; /* compositor asked us to exit (AXW_SURFACE_CLOSE) */
+    int want_fullscreen; /* request fullscreen at attach / on change */
     char title[48];
     /* pool: simple bump allocator for nodes (no per-node malloc churn) */
     struct axmui_node pool[AXMUI_MAX_NODES];
@@ -1616,6 +1617,14 @@ static void axmui_window_set_html(axmui_window_t *win, const char *html, const c
 }
 
 static axmui_view_t *axmui_window_root(axmui_window_t *win){ return win? win->root:0; }
+/* Fullscreen: decoration-free, scanout-sized (server CONFIGURE reply
+   reallocates the buffer). Callable before attach (applied at attach)
+   or after (sent immediately). Used by login/first-boot setup. */
+static void axmui_window_set_fullscreen(axmui_window_t *win, int on){
+    if(!win) return;
+    win->want_fullscreen = on ? 1 : 0;
+    if(win->surf) axw_surface_set_fullscreen(win->surf, on);
+}
 static void axmui_window_on_key(axmui_window_t *win, axmui_key_callback_t cb, void *ud){ if(win){ win->on_key=cb; win->on_key_data=ud; } }
 
 /* attach to axw display server surface; returns when window closed */
@@ -1641,6 +1650,8 @@ static int axmui_window_attach_axw(axmui_window_t *win,
     axw_surface_attach(win->surf, win->buf, 0, 0);
     if (win->title[0])
         axw_surface_set_title(win->surf, win->title);
+    if (win->want_fullscreen)
+        axw_surface_set_fullscreen(win->surf, 1);
     win->surf_id = axw_surface_id(win->surf);
 
     win->fb.fd = -1;

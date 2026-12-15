@@ -143,6 +143,7 @@ int main(int argc,char **argv){
     if(!g_app) return 1;
     g_win=axmui_window_create(g_app,"First-boot setup",WM_WIN_W,WM_WIN_H);
     if(!g_win) return 1;
+    axmui_window_set_fullscreen(g_win, 1);
 
     if(has_regular_user()){
         const char *html="<div class='col center' style='height:100%; gap:16px'>"

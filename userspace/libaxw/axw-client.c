@@ -473,6 +473,15 @@ int axw_surface_set_title(struct axw_surface *s, const char *title)
                             args, 1 + nwords);
 }
 
+int axw_surface_set_fullscreen(struct axw_surface *s, int on)
+{
+    if (!s)
+        return -1;
+    uint32_t args[2] = { s->id, on ? 1u : 0u };
+    return axw_send_request(s->conn->fd, s->id, AXW_SURFACE_SET_FULLSCREEN,
+                            args, 2);
+}
+
 int axw_surface_commit(struct axw_surface *s)
 {
     if (!s)
