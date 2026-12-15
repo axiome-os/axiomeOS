@@ -165,6 +165,12 @@ static char g_apps[16][64];
 static int g_napps = 0;
 static int g_focus_idx = -1;    /* index into g_surfaces */
 static int g_drag_idx = -1;     /* index into g_surfaces being dragged */
+/* Resize-edge drag state (edges: 1=left 2=right 4=bottom). */
+static int g_resize_idx = -1;
+static int g_resize_edge = 0;
+static int g_resize_start_x, g_resize_start_y;
+static int32_t g_resize_orig_x, g_resize_orig_y;
+static uint32_t g_resize_orig_w, g_resize_orig_h;
 
 /* ---- render flag: set by protocol handlers, cleared after render ---- */
 static int g_need_render = 0;
@@ -266,6 +272,8 @@ static void surface_free(struct surface *s)
         g_focus_idx = -1;
     if (g_drag_idx >= 0 && &g_surfaces[g_drag_idx] == s)
         g_drag_idx = -1;
+    if (g_resize_idx >= 0 && &g_surfaces[g_resize_idx] == s)
+        g_resize_idx = -1;
     if (g_hover_idx >= 0 && &g_surfaces[g_hover_idx] == s)
         g_hover_idx = -1;
 }
@@ -494,12 +502,14 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     int32_t y = (int32_t)((pos >> 16) & 0xFFFFu);
 
     struct surface *s = surface_find(surface_id);
+    int created = 0;
     if (!s)
     {
         /* Create the surface now that a buffer is being attached. */
         s = surface_alloc(surface_id, -1);
         if (!s)
             return;
+        created = 1;
         /* Client object ids encode the owner pid ((pid & 0x7FFF) << 16,
            see libaxw axw_connection_create); recover it for liveness
            reaping until the kernel stamps connection identity. */
@@ -519,8 +529,13 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         return;
 
     s->buffer_id = buffer_id;
-    s->x = x;
-    s->y = y;
+    if (created)
+    {
+        /* Initial placement only; re-attaches (resize) keep the window
+           where the user put it instead of teleporting to (x, y). */
+        s->x = x;
+        s->y = y;
+    }
     /* Keep windows below the topbar so the title bar stays accessible. */
     if (s->y < TOPBAR) s->y = TOPBAR;
     if (s->x < 0) s->x = 0;
@@ -787,6 +802,10 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
         if (content_y < 0) { ch += content_y; sy = -content_y; content_y = 0; }
         if (content_x + cw > (int)dst->w) cw = dst->w - content_x;
         if (content_y + ch > (int)dst->h) ch = dst->h - content_y;
+        /* During a resize the client buffer may still have the old size:
+           never read past it. */
+        if (cw > (int)b->width - sx) cw = (int)b->width - sx;
+        if (ch > (int)b->height - sy) ch = (int)b->height - sy;
         if (cw > 0 && ch > 0)
             blit_buffer_to_fb(dst, b, content_x, content_y, sx, sy, cw, ch);
         s->dirty = 0;
@@ -867,6 +886,8 @@ static void blit_dirty_surface(struct surface *s)
         if (dy < 0) { dh += dy; dy = 0; }
         if (dx + dw > (int32_t)s->w) dw = (int32_t)s->w - dx;
         if (dy + dh > (int32_t)s->h) dh = (int32_t)s->h - dy;
+        if (dx + dw > (int32_t)b->width) dw = (int32_t)b->width - dx;
+        if (dy + dh > (int32_t)b->height) dh = (int32_t)b->height - dy;
     }
     if (dw > 0 && dh > 0)
     {
@@ -1332,6 +1353,31 @@ static int handle_click(int x, int y, long now)
         return 1;
     }
 
+    /* Resize edges: left/right frame strips and the bottom strip win
+       over the titlebar-drag zone. */
+    {
+        int frame_w = (int)(s->w + FRAME_X * 2);
+        int edge = 0;
+        if (x < s->x + FRAME_X)
+            edge |= 1;
+        else if (x >= s->x + frame_w - FRAME_X)
+            edge |= 2;
+        if (y >= s->y + FRAME_TOP + (int)s->h)
+            edge |= 4;
+        if (edge)
+        {
+            g_resize_idx = si;
+            g_resize_edge = edge;
+            g_resize_start_x = x;
+            g_resize_start_y = y;
+            g_resize_orig_x = s->x;
+            g_resize_orig_y = s->y;
+            g_resize_orig_w = s->w;
+            g_resize_orig_h = s->h;
+            return 1;
+        }
+    }
+
     if (y >= s->y && y < s->y + TITLEBAR)
     {
         s->dragging = 1;
@@ -1602,7 +1648,57 @@ int main(int argc, char **argv)
                     if (ev[i].code & AXINPUT_BTN_LEFT)
                     {
                         state_changed = 1;
-                        if (g_drag_idx >= 0 && g_drag_idx < MAX_SURFACES)
+                        if (g_resize_idx >= 0 && g_resize_idx < MAX_SURFACES)
+                        {
+                            struct surface *w = &g_surfaces[g_resize_idx];
+                            if (w->used)
+                            {
+                                int dx = g_cursor_x - g_resize_start_x;
+                                int dy = g_cursor_y - g_resize_start_y;
+                                int32_t nw = (int32_t)g_resize_orig_w;
+                                int32_t nh = (int32_t)g_resize_orig_h;
+                                int32_t nx = g_resize_orig_x;
+                                if (g_resize_edge & 2)
+                                    nw += dx;
+                                if (g_resize_edge & 1)
+                                {
+                                    nw -= dx;
+                                    nx += dx;
+                                }
+                                if (g_resize_edge & 4)
+                                    nh += dy;
+                                if (nw < (int32_t)WM_SHM_MIN_W)
+                                {
+                                    if (g_resize_edge & 1)
+                                        nx -= ((int32_t)WM_SHM_MIN_W - nw);
+                                    nw = (int32_t)WM_SHM_MIN_W;
+                                }
+                                if (nh < (int32_t)WM_SHM_MIN_H)
+                                    nh = (int32_t)WM_SHM_MIN_H;
+                                if (nw > (int32_t)scanout.w)
+                                    nw = (int32_t)scanout.w;
+                                if (nh > (int32_t)scanout.h)
+                                    nh = (int32_t)scanout.h;
+                                if (nx < 0)
+                                    nx = 0;
+                                if ((uint32_t)nw != w->w || (uint32_t)nh != w->h ||
+                                    nx != w->x)
+                                {
+                                    w->w = (uint32_t)nw;
+                                    w->h = (uint32_t)nh;
+                                    w->x = nx;
+                                    w->frame_dirty = 1;
+                                    g_need_render = 1;
+                                    {
+                                        uint32_t cargs[3] = { w->id, (uint32_t)nw,
+                                                              (uint32_t)nh };
+                                        axw_send_event(w->id, AXW_SURFACE_CONFIGURE,
+                                                       cargs, 3);
+                                    }
+                                }
+                            }
+                        }
+                        else if (g_drag_idx >= 0 && g_drag_idx < MAX_SURFACES)
                         {
                             struct surface *w = &g_surfaces[g_drag_idx];
                             if (w->used && w->dragging)
@@ -1630,6 +1726,8 @@ int main(int argc, char **argv)
                             g_drag_idx = -1;
                         }
                     }
+                    if (!(g_cursor_btn & AXINPUT_BTN_LEFT) && g_resize_idx >= 0)
+                        g_resize_idx = -1;
                 }
                 else if (ev[i].type == AXINPUT_TYPE_KEY)
                 {

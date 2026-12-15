@@ -59,6 +59,10 @@
    dispatch switch in clients: clients filter by surface id first, then
    switch on opcode, so a close must not alias AXW_POINTER_MOTION (0). */
 #define AXW_SURFACE_CLOSE              12
+/* Server -> client: window content size changed (user dragged an edge).
+   Args: {surface_id, new_width, new_height}. Client reallocates its
+   buffer, re-attaches, and redraws. */
+#define AXW_SURFACE_CONFIGURE          13
 
 /* ---- buffer requests (client-created) ---- */
 /* Distinct high opcode: the server dispatch switches on opcode alone for

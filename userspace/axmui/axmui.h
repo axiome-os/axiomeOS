@@ -1730,6 +1730,43 @@ static void axmui_app_destroy(axmui_app_t *a){ if(a){ if(a->win) free(a->win); f
 static struct axw_display *g_axw_disp = 0;
 static struct axw_compositor *g_axw_comp = 0;
 static struct axw_shm *g_axw_shm = 0;
+/* Reallocate the window buffer at a new content size (server CONFIGURE
+   after a resize-edge drag) and re-attach the surface. */
+static void axmui_window_resize(axmui_window_t *win, int w, int h)
+{
+    struct axw_buffer *old_buf;
+    struct axw_buffer *new_buf;
+    long old_shmid;
+    long new_shmid;
+    uint8_t *map;
+    if(!win || !win->surf || w<200 || h<120) return;
+    if((uint32_t)w==win->fb.w && (uint32_t)h==win->fb.h) return;
+    new_shmid = shm_create((size_t)w * (size_t)h * 4u);
+    if(new_shmid<=0) return;
+    map = (uint8_t *)shm_attach(new_shmid);
+    if(!map){ shm_destroy(new_shmid); return; }
+    new_buf = axw_shm_create_pool(win->shm, new_shmid, (uint32_t)w, (uint32_t)h,
+                                  AXW_FORMAT_XRGB8888);
+    if(!new_buf){ shm_destroy(new_shmid); return; }
+    old_buf = win->buf;
+    old_shmid = win->shmid;
+    axw_surface_attach(win->surf, new_buf, 0, 0);
+    win->buf = new_buf;
+    win->shmid = new_shmid;
+    win->buf_map = map;
+    win->fb.w = (uint32_t)w;
+    win->fb.h = (uint32_t)h;
+    win->fb.pitch = (uint32_t)w * 4u;
+    win->fb.size = (uint64_t)w * (uint64_t)h * 4u;
+    win->fb.px = (uint32_t *)map;
+    win->fb.handle = new_buf->id;
+    win->root->w = w;
+    win->root->h = h;
+    if(old_buf) axw_buffer_destroy(old_buf);
+    if(old_shmid>0) shm_destroy(old_shmid);
+    win->needs_render = 1;
+}
+
 static axmui_window_t *g_axw_win = 0;
 static uint32_t g_axw_prev_btn = 0;
 
@@ -1749,6 +1786,12 @@ static int axw_axmui_event_handler(struct axw_display *d,
     if(opcode == AXW_SURFACE_CLOSE)
     {
         win->closed = 1; /* axmui_app_run loop polls this */
+        return 0;
+    }
+    if(opcode == AXW_SURFACE_CONFIGURE)
+    {
+        if(nargs >= 3)
+            axmui_window_resize(win, (int)(args[1] & 0xFFFFu), (int)(args[2] & 0xFFFFu));
         return 0;
     }
     if(opcode == AXW_POINTER_LEAVE)

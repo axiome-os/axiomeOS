@@ -1293,6 +1293,10 @@ static int g_shell_status = 1;
 static int g_out_eof = 0;
 static int g_need_render = 1;
 
+static int g_prev_cx = -1;
+static int g_prev_cy = -1;
+static int g_rendered_once = 0;
+
 static int axterm_axw_event_handler(struct axw_display *d,
                                     uint32_t sender_id,
                                     uint16_t opcode,
@@ -1306,6 +1310,86 @@ static int axterm_axw_event_handler(struct axw_display *d,
     if (opcode == AXW_SURFACE_CLOSE)
     {
         g_running = 0;
+        return 0;
+    }
+    if (opcode == AXW_SURFACE_CONFIGURE && nargs >= 3)
+    {
+        int nw = (int)args[1], nh = (int)args[2];
+        long new_shmid;
+        uint8_t *map;
+        struct axw_buffer *new_buf;
+        struct axw_buffer *old_buf;
+        long old_shmid;
+        int new_cols, new_rows, r, c;
+        if (nw < 200 || nh < 120 || !g_surf || !g_shm)
+            return 0;
+        if ((uint32_t)nw == g_fb.w && (uint32_t)nh == g_fb.h)
+            return 0;
+        new_shmid = shm_create((size_t)nw * (size_t)nh * 4u);
+        if (new_shmid <= 0)
+            return 0;
+        map = (uint8_t *)shm_attach(new_shmid);
+        if (!map)
+        {
+            shm_destroy(new_shmid);
+            return 0;
+        }
+        new_buf = axw_shm_create_pool(g_shm, new_shmid, (uint32_t)nw,
+                                      (uint32_t)nh, AXW_FORMAT_XRGB8888);
+        if (!new_buf)
+        {
+            shm_destroy(new_shmid);
+            return 0;
+        }
+        old_buf = g_buf;
+        old_shmid = g_shmid;
+        axw_surface_attach(g_surf, new_buf, 0, 0);
+        g_buf = new_buf;
+        g_shmid = new_shmid;
+        g_fb.w = (uint32_t)nw;
+        g_fb.h = (uint32_t)nh;
+        g_fb.pitch = (uint32_t)nw * 4u;
+        g_fb.size = (uint64_t)nw * (uint64_t)nh * 4u;
+        g_fb.px = (uint32_t *)map;
+        g_fb.handle = new_buf->id;
+        if (old_buf)
+            axw_buffer_destroy(old_buf);
+        if (old_shmid > 0)
+            shm_destroy(old_shmid);
+        /* Reflow grid in place (storage stride is TERM_MAX_COLS). */
+        new_cols = (nw - 16) / FONT_WIDTH;
+        new_rows = (nh - 36) / FONT_HEIGHT;
+        if (new_cols < 8) new_cols = 8;
+        if (new_rows < 4) new_rows = 4;
+        if (new_cols > TERM_MAX_COLS) new_cols = TERM_MAX_COLS;
+        if (new_rows > TERM_MAX_ROWS) new_rows = TERM_MAX_ROWS;
+        if (new_cols != g_term.cols || new_rows != g_term.rows)
+        {
+            struct term_cell blank = term_blank_cell(&g_term);
+            for (r = 0; r < new_rows; r++)
+                for (c = g_term.cols; c < new_cols; c++)
+                    g_term.cells[r][c] = blank;
+            for (r = g_term.rows; r < new_rows; r++)
+                for (c = 0; c < new_cols; c++)
+                    g_term.cells[r][c] = blank;
+            g_term.cols = new_cols;
+            g_term.rows = new_rows;
+            g_term.scroll_top = 0;
+            g_term.scroll_bottom = new_rows - 1;
+            term_clamp_cursor(&g_term);
+        }
+        if (g_shell_in >= 0)
+        {
+            struct pty_winsz wz;
+            memset(&wz, 0, sizeof(wz));
+            wz.rows = (uint16_t)g_term.rows;
+            wz.cols = (uint16_t)g_term.cols;
+            ioctl(g_shell_in, TIOCSWINSZ_AX, &wz);
+        }
+        g_rendered_once = 0;
+        g_prev_cx = -1;
+        g_prev_cy = -1;
+        g_need_render = 1;
         return 0;
     }
     if (opcode == AXW_KEYBOARD_KEY)
@@ -1372,10 +1456,6 @@ static int axterm_axw_event_handler(struct axw_display *d,
     }
     return 0;
 }
-
-static int g_prev_cx = -1;
-static int g_prev_cy = -1;
-static int g_rendered_once = 0;
 
 /* Scrollbar thumb/track at the right edge of the text area. */
 static void axterm_draw_scrollbar(void)
@@ -1533,6 +1613,7 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
     }
     g_surf_id = win->surf_id;
     g_surf = win->surf;
+    g_buf = win->buf;
     g_fb = win->fb; /* use axmui's framebuffer for direct drawing */
     g_shmid = win->shmid;
 
