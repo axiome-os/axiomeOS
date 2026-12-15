@@ -425,7 +425,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/axfs2_xattr_test \
 	$(BUILD_DIR)/tests/axfs2_transaction_test \
 	$(BUILD_DIR)/tests/bugcheck_format_test \
-	$(BUILD_DIR)/tests/fault_classify_test
+	$(BUILD_DIR)/tests/fault_classify_test \
+	$(BUILD_DIR)/tests/kallsyms_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -686,5 +687,9 @@ $(BUILD_DIR)/tests/bugcheck_format_test: tests/bugcheck_format_test.c kernel/bug
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ tests/bugcheck_format_test.c kernel/bugcheck/bc_format.c
 
 $(BUILD_DIR)/tests/fault_classify_test: tests/fault_classify_test.c kernel/bugcheck/fault_classify.h kernel/signal.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
+
+$(BUILD_DIR)/tests/kallsyms_test: tests/kallsyms_test.c kernel/bugcheck/kallsyms.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<

@@ -27,6 +27,16 @@ SECTIONS
         __ksymtab_end = .;
     } :rodata
 
+    /* Generated kernel text symbol table for bugcheck stack traces
+     * (tools/mkallsyms.py from pass-1 addresses). Placed after .text and
+     * .rodata so pass-1 function addresses remain valid in pass 2. */
+    .kallsyms : AT(ADDR(.kallsyms) - KERNEL_VIRT_BASE)
+    {
+        __kallsyms_start = .;
+        KEEP(*(.kallsyms))
+        __kallsyms_end = .;
+    } :rodata
+
     .data : AT(ADDR(.data) - KERNEL_VIRT_BASE)
     {
         *(.data*)

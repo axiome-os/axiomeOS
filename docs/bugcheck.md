@@ -50,7 +50,13 @@ Software codes are small constants (`AX_BUGCHECK_PANIC=0x1`,
 
 ## Testing
 
-`bugtest=panic` or `bugtest=div0` on the kernel command line
+Stack traces are symbolized from a build-time generated table
+(`tools/mkallsyms.py`, two-pass link). `WARN_ON(c)` / `WARN_ONCE(c)` /
+`WARN(msg)` print a rate-limited warning with a stack trace and return;
+`BUG_ON(c)` is fatal. WARN-only by design — escalating is the caller's
+decision.
+
+`bugtest=panic`, `bugtest=div0` or `bugtest=warn` on the kernel command line
 (`config/axboot.cfg`) spawns a thread that deliberately faults a few
 seconds after boot — `panic` exercises `bugcheck_fatal`, `div0`
 exercises the kernel-exception path (vector 0). Verified in QEMU for
