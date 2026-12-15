@@ -67,6 +67,18 @@ Detections print `WARNING:` lines with stack traces; `watchdog=`,
 Counters and per-thread blocked state are in `/proc/watchdog` and
 `/proc/<pid>/status` (`BlockedOn`/`BlockedForSec`).
 
+## OOM killer
+
+There is no swap. When frame allocations fail (`pmm_oom_pending`) and
+free memory drops below 10%, the watchdog thread picks the largest
+eligible user thread by resident size (computed by walking its page
+tables; `/proc/<pid>/status` shows `VmRSSKiB`) and SIGKILLs it, one
+victim per ~5 s scan. PID 1, kernel threads and protected threads are
+never chosen; `ROLE_SYSTEM` (root apps) is eligible. `oom.kill=0`
+disables, `oom.panic=1` bugchecks if pressure is critical with no
+eligible victim. `/bin/hog` is the test program (mmap-and-touch until
+refused, then hold).
+
 `bugtest=panic`, `bugtest=div0`, `bugtest=warn` or `bugtest=hung` on the kernel command line
 (`config/axboot.cfg`) spawns a thread that deliberately faults a few
 seconds after boot — `panic` exercises `bugcheck_fatal`, `div0`

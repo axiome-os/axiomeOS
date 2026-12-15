@@ -123,7 +123,7 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
-	find uptime free which timeout journal truncate fault_test
+	find uptime free which timeout journal truncate fault_test hog
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
@@ -426,7 +426,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/axfs2_transaction_test \
 	$(BUILD_DIR)/tests/bugcheck_format_test \
 	$(BUILD_DIR)/tests/fault_classify_test \
-	$(BUILD_DIR)/tests/kallsyms_test
+	$(BUILD_DIR)/tests/kallsyms_test \
+	$(BUILD_DIR)/tests/oom_policy_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -691,5 +692,9 @@ $(BUILD_DIR)/tests/fault_classify_test: tests/fault_classify_test.c kernel/bugch
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
 
 $(BUILD_DIR)/tests/kallsyms_test: tests/kallsyms_test.c kernel/bugcheck/kallsyms.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
+
+$(BUILD_DIR)/tests/oom_policy_test: tests/oom_policy_test.c kernel/oom_policy.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
