@@ -839,6 +839,179 @@ static void term_view_scroll(struct term_state *t, int delta)
     term_mark_all(t);
 }
 
+/* ---- resize reflow: preserve all text across cols/rows changes ---- */
+
+#define TERM_REFLOW_LINES (TERM_HIST_LINES + TERM_MAX_ROWS)
+static struct term_cell g_reflow_buf[TERM_REFLOW_LINES][TERM_MAX_COLS];
+static int g_reflow_lens[TERM_REFLOW_LINES];
+
+static int term_cell_is_blank(const struct term_cell *c)
+{
+    return c->ch == ' ' && c->attr == 0;
+}
+
+static void term_row_blank(struct term_cell *row, const struct term_state *t)
+{
+    struct term_cell blank = term_blank_cell(t);
+    int c;
+    for (c = 0; c < TERM_MAX_COLS; c++)
+        row[c] = blank;
+}
+
+/* Rewrap history+visible content into a new_cols x new_rows grid.
+   The old placeholder logic blanked every cell at cols >= old_cols on
+   grow (erasing the right-hand part of all text after a shrink+grow
+   cycle) and made wrapped tails vanish on shrink (drawn/scrolled only
+   within the new cols). Here every physical line is treated as a
+   logical line (wrapped continuations keep their break, but NO
+   character is lost), trailing blanks are trimmed, and lines rewrap to
+   the new width: overflow wraps onto following lines, shrinking the
+   height pushes top lines into scrollback, growing pulls rows back
+   from the top of the visible area only. */
+static void term_reflow(struct term_state *t, int new_cols, int new_rows)
+{
+    int old_cols = t->cols;
+    int total_in, i, r, c, e;
+    int emitted_total = 0, visible_count, hist_count_new, drop, visible_start;
+    int cursor_logical, cursor_off = 0, cursor_e = -1, cursor_col = 0;
+    struct term_cell blank = term_blank_cell(t);
+
+    if (new_cols == old_cols && new_rows == t->rows)
+        return;
+    if (new_cols < 1) new_cols = 1;
+    if (new_rows < 1) new_rows = 1;
+
+    total_in = t->hist_count + t->rows;
+    if (total_in > TERM_REFLOW_LINES)
+        total_in = TERM_REFLOW_LINES;
+
+    /* Snapshot input physical lines (history oldest->newest, then visible). */
+    for (i = 0; i < total_in; i++)
+    {
+        const struct term_cell *src;
+        int len;
+        term_row_blank(g_reflow_buf[i], t);
+        if (i < t->hist_count)
+        {
+            int slot = t->hist_head - t->hist_count + i;
+            slot %= TERM_HIST_LINES;
+            if (slot < 0)
+                slot += TERM_HIST_LINES;
+            src = t->hist[slot];
+        }
+        else
+        {
+            src = t->cells[i - t->hist_count];
+        }
+        for (c = 0; c < old_cols && c < TERM_MAX_COLS; c++)
+            g_reflow_buf[i][c] = src[c];
+        len = old_cols;
+        while (len > 0 && term_cell_is_blank(&g_reflow_buf[i][len - 1]))
+            len--;
+        g_reflow_lens[i] = len;
+    }
+
+    /* Cursor: track its logical line + column offset through the rewrap. */
+    cursor_logical = t->hist_count + t->cy;
+    if (cursor_logical < 0) cursor_logical = 0;
+    if (cursor_logical >= total_in) cursor_logical = total_in - 1;
+    cursor_off = t->cx;
+    if (cursor_off < 0) cursor_off = 0;
+    if (cursor_off >= old_cols) cursor_off = old_cols - 1;
+    if (g_reflow_lens[cursor_logical] < cursor_off + 1 &&
+        cursor_off + 1 <= old_cols)
+        g_reflow_lens[cursor_logical] = cursor_off + 1;
+
+    /* Count emitted physical lines after rewrapping to new_cols. */
+    for (i = 0; i < total_in; i++)
+    {
+        int len = g_reflow_lens[i];
+        emitted_total += (len == 0) ? 1 : (len + new_cols - 1) / new_cols;
+    }
+    visible_count = emitted_total < new_rows ? emitted_total : new_rows;
+    hist_count_new = emitted_total - visible_count;
+    drop = 0;
+    if (hist_count_new > TERM_HIST_LINES)
+    {
+        drop = hist_count_new - TERM_HIST_LINES;
+        hist_count_new = TERM_HIST_LINES;
+    }
+    visible_start = emitted_total - visible_count;
+
+    /* Reset destinations. */
+    t->hist_head = 0;
+    t->hist_count = 0;
+    for (r = 0; r < TERM_MAX_ROWS; r++)
+        term_row_blank(t->cells[r], t);
+
+    /* Emit rewrapped lines: oldest dropped, then history ring, then the
+       visible window (top-anchored: growing height leaves new blank
+       rows below the prompt instead of shifting content down). */
+    e = 0;
+    for (i = 0; i < total_in; i++)
+    {
+        int len = g_reflow_lens[i];
+        int segs = (len == 0) ? 1 : (len + new_cols - 1) / new_cols;
+        int s;
+        for (s = 0; s < segs; s++, e++)
+        {
+            struct term_cell *dst;
+            int seg_start = s * new_cols;
+            int seg_len = len - seg_start;
+            if (seg_len > new_cols) seg_len = new_cols;
+            if (seg_len < 0) seg_len = 0;
+            if (i == cursor_logical)
+            {
+                int coff = cursor_off - seg_start;
+                if (coff >= 0 && coff < new_cols)
+                {
+                    cursor_e = e;
+                    cursor_col = coff;
+                }
+            }
+            if (e < drop)
+                continue; /* oldest history beyond the ring capacity */
+            if (e < drop + hist_count_new)
+            {
+                dst = t->hist[t->hist_head];
+                term_row_blank(dst, t);
+                t->hist_head = (t->hist_head + 1) % TERM_HIST_LINES;
+                t->hist_count++;
+            }
+            else
+            {
+                int vrow = e - visible_start;
+                if (vrow < 0 || vrow >= new_rows)
+                    continue;
+                dst = t->cells[vrow];
+            }
+            for (c = 0; c < seg_len; c++)
+                dst[c] = g_reflow_buf[i][seg_start + c];
+        }
+    }
+
+    t->cols = new_cols;
+    t->rows = new_rows;
+    t->scroll_top = 0;
+    t->scroll_bottom = new_rows - 1;
+    t->scroll_off = 0;
+    if (cursor_e >= 0)
+    {
+        int cy = cursor_e - visible_start;
+        if (cy < 0) cy = 0;
+        if (cy > new_rows - 1) cy = new_rows - 1;
+        t->cy = cy;
+        t->cx = cursor_col;
+    }
+    term_clamp_cursor(t);
+    /* Alternate-screen saved content is discarded on resize (clients
+       redraw on SIGWINCH); never let stale-width cells resurface. */
+    for (r = 0; r < TERM_MAX_ROWS; r++)
+        for (c = 0; c < TERM_MAX_COLS; c++)
+            t->alt[r][c] = blank;
+    term_mark_all(t);
+}
+
 /* Resolve a palette index (0..15, 16..231 cube, 232..255 gray,
    255 = default) to canonical 0x00RRGGBB. */
 static uint32_t term_color_resolve(uint8_t idx, int is_fg)
@@ -1306,6 +1479,8 @@ static int g_prev_cx = -1;
 static int g_prev_cy = -1;
 static int g_rendered_once = 0;
 
+static void axterm_paint_full(void);
+
 static int axterm_axw_event_handler(struct axw_display *d,
                                     uint32_t sender_id,
                                     uint16_t opcode,
@@ -1350,9 +1525,19 @@ static int axterm_axw_event_handler(struct axw_display *d,
             shm_destroy(new_shmid);
             return 0;
         }
+        /* Rewrap the text grid first (preserves every character), then
+           paint the NEW buffer fully BEFORE attaching it: the server's
+           first composite of the new buffer already shows content
+           instead of flashing the zeroed allocation. */
+        new_cols = (nw - 16) / FONT_WIDTH;
+        new_rows = (nh - 36) / FONT_HEIGHT;
+        if (new_cols < 8) new_cols = 8;
+        if (new_rows < 4) new_rows = 4;
+        if (new_cols > TERM_MAX_COLS) new_cols = TERM_MAX_COLS;
+        if (new_rows > TERM_MAX_ROWS) new_rows = TERM_MAX_ROWS;
+        term_reflow(&g_term, new_cols, new_rows);
         old_buf = g_buf;
         old_shmid = g_shmid;
-        axw_surface_attach(g_surf, new_buf, 0, 0);
         g_buf = new_buf;
         g_shmid = new_shmid;
         g_fb.w = (uint32_t)nw;
@@ -1361,32 +1546,14 @@ static int axterm_axw_event_handler(struct axw_display *d,
         g_fb.size = (uint64_t)nw * (uint64_t)nh * 4u;
         g_fb.px = (uint32_t *)map;
         g_fb.handle = new_buf->id;
+        axterm_paint_full();
+        axw_surface_attach(g_surf, new_buf, 0, 0);
+        axw_surface_damage(g_surf, 0, 0, nw, nh);
+        axw_surface_commit(g_surf);
         if (old_buf)
             axw_buffer_destroy(old_buf);
         if (old_shmid > 0)
             shm_destroy(old_shmid);
-        /* Reflow grid in place (storage stride is TERM_MAX_COLS). */
-        new_cols = (nw - 16) / FONT_WIDTH;
-        new_rows = (nh - 36) / FONT_HEIGHT;
-        if (new_cols < 8) new_cols = 8;
-        if (new_rows < 4) new_rows = 4;
-        if (new_cols > TERM_MAX_COLS) new_cols = TERM_MAX_COLS;
-        if (new_rows > TERM_MAX_ROWS) new_rows = TERM_MAX_ROWS;
-        if (new_cols != g_term.cols || new_rows != g_term.rows)
-        {
-            struct term_cell blank = term_blank_cell(&g_term);
-            for (r = 0; r < new_rows; r++)
-                for (c = g_term.cols; c < new_cols; c++)
-                    g_term.cells[r][c] = blank;
-            for (r = g_term.rows; r < new_rows; r++)
-                for (c = 0; c < new_cols; c++)
-                    g_term.cells[r][c] = blank;
-            g_term.cols = new_cols;
-            g_term.rows = new_rows;
-            g_term.scroll_top = 0;
-            g_term.scroll_bottom = new_rows - 1;
-            term_clamp_cursor(&g_term);
-        }
         if (g_shell_in >= 0)
         {
             struct pty_winsz wz;
@@ -1395,10 +1562,13 @@ static int axterm_axw_event_handler(struct axw_display *d,
             wz.cols = (uint16_t)g_term.cols;
             ioctl(g_shell_in, TIOCSWINSZ_AX, &wz);
         }
-        g_rendered_once = 0;
-        g_prev_cx = -1;
-        g_prev_cy = -1;
-        g_need_render = 1;
+        g_rendered_once = 1;
+        g_prev_cx = g_term.cx;
+        g_prev_cy = g_term.cy;
+        g_term.dirty_first = -1;
+        g_term.dirty_last = -1;
+        g_need_render = 0;
+        (void)r; (void)c;
         return 0;
     }
     if (opcode == AXW_KEYBOARD_KEY)
@@ -1486,6 +1656,17 @@ static void axterm_draw_scrollbar(void)
     axgui_fill(&g_fb, track_x, thumb_y, 4, thumb_h, C_ACCENT);
 }
 
+/* Full repaint into g_fb only (no damage/commit): used by the resize
+   path, which paints the new buffer before attaching it. */
+static void axterm_paint_full(void)
+{
+    axgui_fill(&g_fb, 0, 0, (int)g_fb.w, (int)g_fb.h, C_BG);
+    axgui_fill(&g_fb, 0, 0, (int)g_fb.w, 24, C_BAR);
+    axgui_text(&g_fb, "axterm - /bin/sh", 8, 4, C_FG, C_BAR);
+    term_draw(&g_fb, &g_term, 8, 28, 0, g_term.rows - 1);
+    axterm_draw_scrollbar();
+}
+
 static void axterm_render_frame(void)
 {
     int have_dirty = g_term.dirty_first >= 0;
@@ -1533,11 +1714,7 @@ static void axterm_render_frame(void)
     }
     else
     {
-        axgui_fill(&g_fb, 0, 0, (int)g_fb.w, (int)g_fb.h, C_BG);
-        axgui_fill(&g_fb, 0, 0, (int)g_fb.w, 24, C_BAR);
-        axgui_text(&g_fb, "axterm - /bin/sh", 8, 4, C_FG, C_BAR);
-        term_draw(&g_fb, &g_term, 8, 28, 0, g_term.rows - 1);
-        axterm_draw_scrollbar();
+        axterm_paint_full();
         axw_surface_damage(g_surf, 0, 0, g_fb.w, g_fb.h);
         axw_surface_commit(g_surf);
         g_rendered_once = 1;
