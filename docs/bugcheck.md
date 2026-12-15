@@ -85,6 +85,17 @@ seconds after boot — `panic` exercises `bugcheck_fatal`, `div0`
 exercises the kernel-exception path (vector 0). Verified in QEMU for
 both screen modes, GOP and virtio-gpu scanout.
 
+## Machine checks (MCE)
+
+Per-CPU MCA enable at APIC init (CPUID-gated; silent no-op without
+MCA). `#MC` decodes all banks: corrected errors are counted/cleared,
+uncorrectable errors poison the frame in the PMM (bad-page offlining —
+poisoned frames are never freed back), a user owner gets SIGBUS, and
+kernel-owned/addressless errors bugcheck as
+`AX_BUGCHECK_MEMORY_ERROR`. Counters live in `/proc/watchdog`.
+PCIe AER and ACPI CPER/BERT parsing are not implemented (no AER-capable
+device path exists yet).
+
 ## What bugcheck may not use
 
 No heap, no PMM, no scheduler, no mutexes/spinlocks, no VFS, no
