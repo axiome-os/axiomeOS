@@ -145,6 +145,7 @@ struct axmui_node {
     char value[AXMUI_TEXT_CAP];
     int is_text;
     int input_secure;                   /* 1 for password */
+    int cursor;                         /* byte index into value (inputs) */
     int is_checkbox;                    /* input type=checkbox */
     int checked;
     int disabled;
@@ -1354,7 +1355,10 @@ static void axmui_render_node(struct axgui_fb *fb, axmui_view_t *node){
                     }
                     axgui_text(fb, disp, tx, ty, tfg, tbg);
                     if(node->focused && axmui_str_case_eq(node->tag,"input")){
-                        int cx = tx + (int)strlen(disp)*FONT_WIDTH;
+                        int cur = node->value[0] ? node->cursor : 0;
+                        if(cur<0) cur=0;
+                        if(cur>(int)strlen(node->value)) cur=(int)strlen(node->value);
+                        int cx = tx + cur*FONT_WIDTH;
                         if(cx+2 < x+w) axmui_fill_rect(fb, cx, ty, 2, FONT_HEIGHT, node->style.fg);
                     }
                 }
@@ -1509,6 +1513,8 @@ static void axmui_view_set_text(axmui_view_t *v, const char *text){
     if(!v||!text) return;
     strncpy(v->text,text,sizeof(v->text)-1);
     strncpy(v->value,text,sizeof(v->value)-1);
+    v->value[sizeof(v->value)-1]=0;
+    v->cursor=(int)strlen(v->value);
 }
 static void axmui_view_set_attr(axmui_view_t *v, const char *name, const char *value){
     if(!v||!name||!value) return;
@@ -1664,16 +1670,42 @@ static void axmui_window_render(axmui_window_t *win){
 }
 
 /* simple UTF helpers for input */
+static void axmui_input_sync_text(axmui_view_t *v){
+    strncpy(v->text, v->value, sizeof(v->text)-1); v->text[sizeof(v->text)-1]=0;
+}
 static void axmui_input_append(axmui_view_t *v, char c){
     size_t l=strlen(v->value);
+    size_t cur=(size_t)(v->cursor<0?0:v->cursor);
+    if(cur>l) cur=l;
     if(l+1<sizeof(v->value)){
-        v->value[l]=c; v->value[l+1]=0;
-        strncpy(v->text, v->value, sizeof(v->text)-1);
+        size_t i;
+        for(i=l;i>cur;i--) v->value[i]=v->value[i-1];
+        v->value[cur]=c; v->value[l+1]=0;
+        v->cursor=(int)cur+1;
+        axmui_input_sync_text(v);
     }
 }
 static void axmui_input_backspace(axmui_view_t *v){
     size_t l=strlen(v->value);
-    if(l>0){ v->value[l-1]=0; strncpy(v->text, v->value, sizeof(v->text)-1); }
+    size_t cur=(size_t)(v->cursor<0?0:v->cursor);
+    if(cur>l) cur=l;
+    if(cur>0){
+        size_t i;
+        for(i=cur-1;i+1<l;i++) v->value[i]=v->value[i+1];
+        v->value[l-1]=0;
+        v->cursor=(int)cur-1;
+        axmui_input_sync_text(v);
+    }
+}
+static void axmui_input_delete(axmui_view_t *v){
+    size_t l=strlen(v->value);
+    size_t cur=(size_t)(v->cursor<0?0:v->cursor);
+    if(cur<l){
+        size_t i;
+        for(i=cur;i+1<l;i++) v->value[i]=v->value[i+1];
+        v->value[l-1]=0;
+        axmui_input_sync_text(v);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1750,7 +1782,21 @@ static int axw_axmui_event_handler(struct axw_display *d,
             axmui_view_t *f=win->focused;
             int handled=0;
             if(f && axmui_str_case_eq(f->tag,"input")){
-                if(kc==127||kc==8){
+                int vlen=(int)strlen(f->value);
+                if(f->cursor<0) f->cursor=0;
+                if(f->cursor>vlen) f->cursor=vlen;
+                if(kc==AXINPUT_KEY_LEFT){
+                    if(f->cursor>0) f->cursor--; handled=1;
+                } else if(kc==AXINPUT_KEY_RIGHT){
+                    if(f->cursor<vlen) f->cursor++; handled=1;
+                } else if(kc==AXINPUT_KEY_HOME){
+                    f->cursor=0; handled=1;
+                } else if(kc==AXINPUT_KEY_END){
+                    f->cursor=vlen; handled=1;
+                } else if(kc==AXINPUT_KEY_DELETE){
+                    axmui_input_delete(f);
+                    if(f->on_input) f->on_input(f,f->on_input_data); handled=1;
+                } else if(kc==127||kc==8){
                     axmui_input_backspace(f);
                     if(f->on_input) f->on_input(f,f->on_input_data); handled=1;
                 } else if(kc=='\n'||kc=='\r'){
