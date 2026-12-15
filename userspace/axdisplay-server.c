@@ -941,7 +941,6 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
 {
     if (!s->used)
         return;
-
     if (s->fullscreen || s->panel)
     {
         /* Decoration-free: buffer pixels at surface origin, clipped. */
