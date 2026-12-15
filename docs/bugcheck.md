@@ -1,0 +1,51 @@
+# AxiomeOS kernel bugcheck subsystem
+
+Terminal handling for unrecoverable kernel failures. **The screen is for
+communicating the failure; the serial port is for understanding it.**
+
+## Behaviour
+
+On a fatal kernel error (`kernel_panic()`, `BUG_ON()`, or a kernel-mode
+CPU exception) the kernel enters the bugcheck state:
+
+1. Capture registers (GP + CR0/2/3/4), fault address, CPU id, and a
+   validated snapshot of the current thread into static storage.
+2. Emit a one-line marker on COM1 with direct, bounded port I/O (never
+   via `printk` — its lock may be held by the faulting context).
+3. Load the kernel CR3 (kernel mappings are present in every root).
+4. Stop the other CPUs via `IPI_VECTOR_STOP`, waiting at most ~200 ms
+   per bugcheck for acknowledgements. A CPU wedged with IRQs off never
+   acks; the handler proceeds without it.
+5. Emit the full serial report: code, message, subsystem/component,
+   vector + error code, RIP/RSP/RBP/RFLAGS, CR0–CR4, fault address, CPU,
+   thread, GP register dump, stack trace (when available), and the tail
+   of the in-memory kernel log ring.
+6. Render the on-screen bugcheck (PR3+).
+7. Halt. PR10 adds: crash dump to the axfs2 root partition, a
+   notice delay, then automatic restart.
+
+Secondary faults during bugcheck handling print one line
+(`SECONDARY FAULT DURING BUGCHECK`) and halt in place — the handler
+never recurses into capture/reporting.
+
+## Configuration
+
+| Knob | Effect |
+| --- | --- |
+| `debug=0` (default) | Friendly on-screen bugcheck; **full** serial diagnostics |
+| `debug=1` | Detailed on-screen bugcheck; **full** serial diagnostics |
+
+`debug=` never reduces serial output. Later phases add `watchdog=`,
+`hungtask.`, `oom.`, `lockdebug.` (the last follows `debug=1`).
+
+## Bugcheck codes
+
+Software codes are small constants (`AX_BUGCHECK_PANIC=0x1`,
+`AX_BUGCHECK_ASSERT=0x2`, …). CPU exceptions use
+`0x1000 + vector`, printed as `AX_BUGCHECK_0x%08X`.
+
+## What bugcheck may not use
+
+No heap, no PMM, no scheduler, no mutexes/spinlocks, no VFS, no
+`printk`, no `fb_flush`, no syscalls. The faulting context may have any
+of those wedged. Everything is static storage + direct port/MMIO writes.

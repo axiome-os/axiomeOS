@@ -423,7 +423,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/axfs2_file_test \
 	$(BUILD_DIR)/tests/axfs2_dir_test \
 	$(BUILD_DIR)/tests/axfs2_xattr_test \
-	$(BUILD_DIR)/tests/axfs2_transaction_test
+	$(BUILD_DIR)/tests/axfs2_transaction_test \
+	$(BUILD_DIR)/tests/bugcheck_format_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -677,3 +678,8 @@ distclean:
 $(BUILD_DIR)/tests/virtio_gpu_test: tests/virtio_gpu_test.c kernel/virtio_gpu.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
+
+# Bugcheck formatter: pure logic, no kernel deps.
+$(BUILD_DIR)/tests/bugcheck_format_test: tests/bugcheck_format_test.c kernel/bugcheck/bc_format.c kernel/bugcheck/bc_format.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ tests/bugcheck_format_test.c kernel/bugcheck/bc_format.c
