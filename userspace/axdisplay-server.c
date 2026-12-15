@@ -123,6 +123,7 @@ struct surface {
     int32_t dirty_x, dirty_y, dirty_w, dirty_h;
     int frame_dirty; /* geometry/focus changed: needs full composite */
     char title[48];
+    uint32_t z; /* stacking order: higher is on top; bumped on focus */
     int focused;
     int dragging;
     int drag_ox, drag_oy;
@@ -144,6 +145,7 @@ static struct surface g_surfaces[MAX_SURFACES];
 static struct buffer g_buffers[MAX_BUFFERS];
 static uint32_t g_next_surface_id = 1;
 static uint32_t g_next_buffer_id = 1;
+static uint32_t g_next_z = 1;
 
 /* ---- cursor state ---- */
 static int32_t g_cursor_x = 0;
@@ -234,6 +236,7 @@ static struct surface *surface_alloc(uint32_t id, long pid)
                 s->y = (int)scanout.h - 8 - (int)(FRAME_TOP + FRAME_BOT);
             if (s->y < TOPBAR) s->y = TOPBAR;
             snprintf(s->title, sizeof(s->title), "Window");
+            s->z = g_next_z++;
             s->frame_dirty = 1;
             return s;
         }
@@ -269,6 +272,11 @@ static void surface_focus(int idx)
         g_surfaces[i].focused = nf;
     }
     g_focus_idx = idx;
+    /* Raise on focus: the focused window composites on top and wins
+       hit-testing (previously slot index was both, so the rearmost
+       window stole clicks from the one drawn over it). */
+    g_surfaces[idx].z = g_next_z++;
+    g_full_render = 1;
 }
 
 static void send_pointer_event(struct surface *target, uint16_t opcode,
@@ -284,6 +292,8 @@ static void send_pointer_event(struct surface *target, uint16_t opcode,
 
 static int surface_find_at(int x, int y)
 {
+    int best = -1;
+    uint32_t best_z = 0;
     for (int i = 0; i < MAX_SURFACES; i++)
     {
         struct surface *s = &g_surfaces[i];
@@ -291,9 +301,15 @@ static int surface_find_at(int x, int y)
             continue;
         if (x >= s->x && x < s->x + (int)(s->w + FRAME_X * 2) &&
             y >= s->y && y < s->y + (int)(FRAME_TOP + s->h + FRAME_BOT))
-            return i;
+        {
+            if (best < 0 || s->z > best_z)
+            {
+                best = i;
+                best_z = s->z;
+            }
+        }
     }
-    return -1;
+    return best;
 }
 
 /* ---- buffer management ---- */
@@ -822,10 +838,10 @@ static void render_frame(void)
             int fx = s->x, fy = s->y;
             int fw = (int)s->w + FRAME_X * 2;
             int fh = FRAME_TOP + (int)s->h + FRAME_BOT;
-            for (int j = i + 1; j < MAX_SURFACES; j++)
+            for (int j = 0; j < MAX_SURFACES; j++)
             {
                 struct surface *t = &g_surfaces[j];
-                if (!t->used || t->dead)
+                if (!t->used || t->dead || t->z <= s->z)
                     continue;
                 int tx = t->x, ty = t->y;
                 int tw = (int)t->w + FRAME_X * 2;
@@ -852,9 +868,31 @@ static void render_frame(void)
         for (int x = 16; x < (int)scanout.w; x += 32)
             axgui_px(&scanout, x, y, D_BG2);
 
-    /* Composite all surfaces (back to front by index). */
-    for (int i = 0; i < MAX_SURFACES; i++)
-        composite_surface(&scanout, &g_surfaces[i]);
+    /* Composite all surfaces back-to-front by z (selection pass;
+       MAX_SURFACES is small). */
+    {
+        uint32_t last_z = 0;
+        for (int plotted = 0; plotted < MAX_SURFACES; plotted++)
+        {
+            int best = -1;
+            uint32_t best_z = 0;
+            for (int i = 0; i < MAX_SURFACES; i++)
+            {
+                struct surface *s = &g_surfaces[i];
+                if (!s->used || s->dead || s->z <= last_z)
+                    continue;
+                if (best < 0 || s->z < best_z)
+                {
+                    best = i;
+                    best_z = s->z;
+                }
+            }
+            if (best < 0)
+                break;
+            composite_surface(&scanout, &g_surfaces[best]);
+            last_z = best_z;
+        }
+    }
 
     /* Top bar + menu (only when no fullscreen surface). */
     int has_fullscreen = 0;
