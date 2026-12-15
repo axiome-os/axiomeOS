@@ -106,25 +106,30 @@ static void spawn_terminal(const char *initial)
     if (uid >= 0)
     {
         if (initial && initial[0])
-            snprintf(cmd, sizeof(cmd), "axterm --user %ld %ld -c %s",
+            snprintf(cmd, sizeof(cmd), "/bin/axterm --user %ld %ld -c %s",
                      uid, gid, initial);
         else
-            snprintf(cmd, sizeof(cmd), "axterm --user %ld %ld", uid, gid);
+            snprintf(cmd, sizeof(cmd), "/bin/axterm --user %ld %ld", uid, gid);
     }
     else if (initial && initial[0])
     {
-        snprintf(cmd, sizeof(cmd), "axterm -c %s", initial);
+        snprintf(cmd, sizeof(cmd), "/bin/axterm -c %s", initial);
     }
     else
     {
-        snprintf(cmd, sizeof(cmd), "axterm");
+        snprintf(cmd, sizeof(cmd), "/bin/axterm");
     }
     sys_spawn_cmd(cmd, strlen(cmd));
 }
 
 static void spawn_prog(const char *prog)
 {
-    sys_spawn_cmd(prog, strlen(prog));
+    char cmd[128];
+    if (prog[0] == '/')
+        snprintf(cmd, sizeof(cmd), "%s", prog);
+    else
+        snprintf(cmd, sizeof(cmd), "/bin/%s", prog);
+    sys_spawn_cmd(cmd, strlen(cmd));
 }
 
 /* Reallocate the panel buffer to w x h and re-attach. */
