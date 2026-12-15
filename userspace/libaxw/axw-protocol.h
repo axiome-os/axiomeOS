@@ -55,6 +55,15 @@
 #define AXW_SURFACE_SET_TRANSFORM      4
 #define AXW_SURFACE_SET_TITLE          5
 #define AXW_SURFACE_SET_FULLSCREEN     6
+/* Client -> server: this surface is THE panel (top-bar strip owned by
+   the DE panel process, not a decorated window). Server pins it at
+   (0,0), replies CONFIGURE {surface_id, scanout_w, TOPBAR_H}, and
+   reserves the top strip from window placement. The panel client
+   re-attaches taller buffers to show its menu dropdown over windows. */
+#define AXW_SURFACE_SET_PANEL          7
+/* Server -> panel-process events (sender = panel surface id). */
+#define AXW_PANEL_TOGGLE_MENU          14
+#define AXW_PANEL_CLOSE_MENU           15
 /* Server -> client surface events. Kept in a range that cannot collide
    with pointer (0..5) or keyboard (0..2) opcodes seen by the same
    dispatch switch in clients: clients filter by surface id first, then

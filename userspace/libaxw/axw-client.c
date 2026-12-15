@@ -482,6 +482,14 @@ int axw_surface_set_fullscreen(struct axw_surface *s, int on)
                             args, 2);
 }
 
+int axw_surface_set_panel(struct axw_surface *s)
+{
+    if (!s)
+        return -1;
+    uint32_t args[1] = { s->id };
+    return axw_send_request(s->conn->fd, s->id, AXW_SURFACE_SET_PANEL, args, 1);
+}
+
 int axw_surface_commit(struct axw_surface *s)
 {
     if (!s)

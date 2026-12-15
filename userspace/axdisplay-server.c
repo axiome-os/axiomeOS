@@ -126,6 +126,7 @@ struct surface {
     char title[48];
     uint32_t z; /* stacking order: higher is on top; bumped on focus */
     int fullscreen; /* decoration-free, covers scanout, hides topbar */
+    int panel;      /* DE panel strip surface (axpanel), no decorations */
     int focused;
     int dragging;
     int drag_ox, drag_oy;
@@ -158,12 +159,9 @@ static int g_cursor_save_ok = 0;
 static int g_cursor_save_x = 0, g_cursor_save_y = 0;
 
 /* ---- shell state ---- */
-static int g_menu = 0;
 /* Set when the persistent scanout must be fully repainted (surface
-   create/destroy, geometry or focus change, menu toggle). */
+   create/destroy, geometry or focus change). */
 static int g_full_render = 1;
-static char g_apps[16][64];
-static int g_napps = 0;
 static int g_focus_idx = -1;    /* index into g_surfaces */
 static int g_drag_idx = -1;     /* index into g_surfaces being dragged */
 /* Resize-edge drag state (edges: 1=left 2=right 4=bottom). */
@@ -192,6 +190,9 @@ static long g_sess_pid = -1;     /* pid of oobe/login/USER axterm */
 static long g_sess_uid = -1;
 static long g_sess_gid = -1;
 static long g_sess_retry_at = 0;
+/* DE panel process (axpanel): top strip + menu, separate client. */
+static long g_panel_pid = -1;
+static long g_panel_retry_at = 0;
 
 /* ---- helper: send an axw event to all clients (server broadcasts) ---- */
 
@@ -316,10 +317,20 @@ static int surface_find_at(int x, int y)
     for (int i = 0; i < MAX_SURFACES; i++)
     {
         struct surface *s = &g_surfaces[i];
+        int bw, bh;
         if (!s->used || s->dead)
             continue;
-        if (x >= s->x && x < s->x + (int)(s->w + FRAME_X * 2) &&
-            y >= s->y && y < s->y + (int)(FRAME_TOP + s->h + FRAME_BOT))
+        if (s->panel || s->fullscreen)
+        {
+            bw = (int)s->w;
+            bh = (int)s->h;
+        }
+        else
+        {
+            bw = (int)(s->w + FRAME_X * 2);
+            bh = (int)(FRAME_TOP + s->h + FRAME_BOT);
+        }
+        if (x >= s->x && x < s->x + bw && y >= s->y && y < s->y + bh)
         {
             if (best < 0 || s->z > best_z)
             {
@@ -548,6 +559,14 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     if (s->y < TOPBAR) s->y = TOPBAR;
     s->w = b->width;
     s->h = b->height;
+    if (s->panel)
+    {
+        /* Panel stays pinned to the top strip; raise it so its menu
+           dropdown composites over windows below. */
+        s->x = 0;
+        s->y = 0;
+        s->z = g_next_z++;
+    }
     if (created)
     {
         /* Focus the newest surface immediately: without this, keyboard
@@ -659,6 +678,32 @@ static void handle_set_title(uint32_t sender_id, const uint32_t *args, int nargs
     g_need_render = 1;
 }
 
+/* Slot index of the panel surface, or -1. */
+static int panel_slot(void)
+{
+    int i;
+    for (i = 0; i < MAX_SURFACES; i++)
+        if (g_surfaces[i].used && !g_surfaces[i].dead && g_surfaces[i].panel)
+            return i;
+    return -1;
+}
+
+/* Content-area origin: frame offset for decorated windows, surface
+   origin for fullscreen/panel (decoration-free) surfaces. */
+static void surface_content_origin(struct surface *s, int *ox, int *oy)
+{
+    if (s->panel || s->fullscreen)
+    {
+        *ox = s->x;
+        *oy = s->y;
+    }
+    else
+    {
+        *ox = s->x + FRAME_X;
+        *oy = s->y + FRAME_TOP;
+    }
+}
+
 /* Slot index of the topmost fullscreen surface, or -1. */
 static int fullscreen_top(void)
 {
@@ -704,6 +749,26 @@ static void handle_set_fullscreen(uint32_t sender_id, const uint32_t *args,
     axw_send_event(s->id, AXW_SURFACE_CONFIGURE, cargs, 3);
 }
 
+static void handle_set_panel(uint32_t sender_id)
+{
+    struct surface *s = surface_find(sender_id);
+    uint32_t cargs[3];
+    if (!s)
+        return;
+    s->panel = 1;
+    s->x = 0;
+    s->y = 0;
+    s->z = g_next_z++;
+    s->frame_dirty = 1;
+    g_full_render = 1;
+    g_need_render = 1;
+    printf("axdisplay: surface %u is panel\n", s->id);
+    cargs[0] = s->id;
+    cargs[1] = scanout_w;
+    cargs[2] = TOPBAR;
+    axw_send_event(s->id, AXW_SURFACE_CONFIGURE, cargs, 3);
+}
+
 static void handle_buffer_destroy(uint32_t sender_id)
 {
     struct buffer *b = buffer_find(sender_id);
@@ -734,9 +799,9 @@ static void reap_dead_clients(void)
         int pid;
         if (!s->used || s->pid <= 0)
             continue;
-        /* The session driver owns reaping its child (it needs the exit
-           status); the generic reaper must not consume it first. */
-        if ((long)s->pid == g_sess_pid)
+        /* The session/panel drivers own reaping their children (they
+           need the exit); the generic reaper must not consume it first. */
+        if ((long)s->pid == g_sess_pid || (long)s->pid == g_panel_pid)
             continue;
         pid = (int)s->pid;
         {
@@ -811,17 +876,17 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
     if (!s->used)
         return;
 
-    if (s->fullscreen)
+    if (s->fullscreen || s->panel)
     {
-        /* Decoration-free: buffer pixels at scanout origin, clipped. */
+        /* Decoration-free: buffer pixels at surface origin, clipped. */
         struct buffer *b = buffer_find(s->buffer_id);
         if (b && b->map)
         {
             int cw = (int)b->width, ch = (int)b->height;
-            if (cw > (int)dst->w) cw = (int)dst->w;
-            if (ch > (int)dst->h) ch = (int)dst->h;
+            if (cw > (int)dst->w - s->x) cw = (int)dst->w - s->x;
+            if (ch > (int)dst->h - s->y) ch = (int)dst->h - s->y;
             if (cw > 0 && ch > 0)
-                blit_buffer_to_fb(dst, b, 0, 0, 0, 0, cw, ch);
+                blit_buffer_to_fb(dst, b, s->x, s->y, 0, 0, cw, ch);
             s->dirty = 0;
             s->dirty_w = 0;
             s->dirty_h = 0;
@@ -892,48 +957,6 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
     s->frame_dirty = 0;
 }
 
-static void render_topbar(struct axgui_fb *fb)
-{
-    long now = (long)time(0);
-    char clock[32];
-    int hh, mm, ss;
-    axgui_fill(fb, 0, 0, (int)fb->w, TOPBAR, D_BAR);
-    axgui_fill(fb, 4, 3, 92, 18, g_menu ? D_Accent : D_Title);
-    axgui_text(fb, "axiome", 12, 4, D_FG, g_menu ? D_Accent : D_Title);
-    if (now < 0) now = 0;
-    ss = (int)((now % 60 + 60) % 60);
-    mm = (int)(((now / 60) % 60 + 60) % 60);
-    hh = (int)(((now / 3600) % 24 + 24) % 24);
-    snprintf(clock, sizeof(clock), "%02d:%02d:%02d UTC", hh, mm, ss);
-    axgui_text(fb, clock,
-               (int)fb->w / 2 - axgui_text_width(clock) / 2, 4, D_FG, D_BAR);
-    axgui_fill(fb, (int)fb->w - 120, 3, 56, 18, D_Title);
-    axgui_text(fb, "+Term", (int)fb->w - 112, 4, D_FG, D_Title);
-}
-
-static void render_menu(struct axgui_fb *fb)
-{
-    int mh = (5 + g_napps + 1) * FONT_HEIGHT + 8;
-    int my = TOPBAR + 2;
-    int row = 0;
-    axgui_fill(fb, 4, my, 240, mh, D_Menu);
-    axgui_rect(fb, 4, my, 240, mh, D_Accent);
-    axgui_text(fb, "+ New terminal", 12, my + 4 + row++ * FONT_HEIGHT,
-               D_Prompt, D_Menu);
-    axgui_text(fb, "= System info", 12, my + 4 + row++ * FONT_HEIGHT,
-               D_FG, D_Menu);
-    axgui_text(fb, "R Restart", 12, my + 4 + row++ * FONT_HEIGHT,
-               D_Prompt, D_Menu);
-    axgui_text(fb, "P Power off", 12, my + 4 + row++ * FONT_HEIGHT,
-               D_Close, D_Menu);
-    for (int i = 0; i < g_napps; i++)
-    {
-        char entry[80];
-        snprintf(entry, sizeof(entry), "  %s", g_apps[i]);
-        axgui_text(fb, entry, 12, my + 4 + row++ * FONT_HEIGHT, D_FG, D_Menu);
-    }
-}
-
 /* Blit only the damaged sub-rect of one surface's content (persistent
    scanout path). Falls back to the full content rect when no valid
    damage rect is recorded (e.g. bare commit). */
@@ -964,8 +987,10 @@ static void blit_dirty_surface(struct surface *s)
     }
     if (dw > 0 && dh > 0)
     {
-        int32_t dest_x = s->x + FRAME_X + dx;
-        int32_t dest_y = s->y + FRAME_TOP + dy;
+        int cox, coy;
+        surface_content_origin(s, &cox, &coy);
+        int32_t dest_x = cox + dx;
+        int32_t dest_y = coy + dy;
         if (dest_x < 0) { dw += dest_x; dx -= dest_x; dest_x = 0; }
         if (dest_y < 0) { dh += dest_y; dy -= dest_y; dest_y = 0; }
         if (dest_x + dw > (int32_t)scanout.w) dw = (int32_t)scanout.w - dest_x;
@@ -978,13 +1003,12 @@ static void blit_dirty_surface(struct surface *s)
     s->dirty_h = 0;
 }
 
-/* Persistent-scanout frame: repaint topbar + dirty surface sub-rects
-   only. Caller guarantees no frame-dirty/overlapped surfaces and no
-   menu state change (see render_frame dispatch). */
+/* Persistent-scanout frame: repaint dirty surface sub-rects only
+   (the panel is a normal surface here). Caller guarantees no
+   frame-dirty/overlapped surfaces (see render_frame dispatch). */
 static void render_frame_simple(void)
 {
     cursor_restore(&scanout);
-    render_topbar(&scanout);
     for (int i = 0; i < MAX_SURFACES; i++)
     {
         struct surface *s = &g_surfaces[i];
@@ -999,16 +1023,10 @@ static void render_frame_simple(void)
 
 static void render_frame(void)
 {
-    static int last_menu = -1;
     int fs_top = fullscreen_top();
-    if (g_menu != last_menu)
-    {
-        g_full_render = 1;
-        last_menu = g_menu;
-    }
     if (!g_full_render)
     {
-        int need_full = (g_menu || fs_top >= 0) ? 1 : 0;
+        int need_full = (fs_top >= 0) ? 1 : 0;
         for (int i = 0; i < MAX_SURFACES && !need_full; i++)
         {
             struct surface *s = &g_surfaces[i];
@@ -1088,14 +1106,6 @@ static void render_frame(void)
         }
     }
 
-    /* Top bar + menu (only when no fullscreen surface). */
-    if (fs_top < 0)
-    {
-        render_topbar(&scanout);
-        if (g_menu)
-            render_menu(&scanout);
-    }
-
     /* Draw cursor. */
     cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
     draw_cursor(&scanout, g_cursor_x, g_cursor_y);
@@ -1103,33 +1113,6 @@ static void render_frame(void)
     /* Present via DRM page flip. */
     drm_page_flip(crtc_id, scanout_handle, 0);
     g_full_render = 0;
-}
-
-/* ---- app scanning ---- */
-
-static void scan_apps(void)
-{
-    struct vfs_dirent ents[40];
-    int n, i;
-    g_napps = 0;
-    n = readdir("/Binaries", ents, 40);
-    if (n <= 0)
-        return;
-    for (i = 0; i < n && g_napps < 16; i++)
-    {
-        const char *nm = ents[i].name;
-        if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0)))
-            continue;
-        if (strcmp(nm, "init") == 0 || strcmp(nm, "syslogd") == 0 ||
-            strcmp(nm, "oobe") == 0 || strcmp(nm, "login") == 0 ||
-            strcmp(nm, "axwm") == 0 || strcmp(nm, "guixd") == 0 ||
-            strcmp(nm, "axlogin") == 0 || strcmp(nm, "axoobe") == 0 ||
-            strcmp(nm, "evtest") == 0)
-            continue;
-        strncpy(g_apps[g_napps], nm, 63);
-        g_apps[g_napps][63] = 0;
-        g_napps++;
-    }
 }
 
 /* ---- client spawning ---- */
@@ -1147,7 +1130,8 @@ static int spawn_client_now(const char *title, const char *prog,
        run: a menu terminal here would bypass authentication entirely. */
     if (g_sess_kind == SESS_OOBE || g_sess_kind == SESS_LOGIN)
     {
-        if (strcmp(prog, "axlogin") != 0 && strcmp(prog, "axoobe") != 0)
+        if (strcmp(prog, "axlogin") != 0 && strcmp(prog, "axoobe") != 0 &&
+            strcmp(prog, "axpanel") != 0)
             return 0;
     }
     if (uid >= 0 && gid >= 0 && strcmp(prog, "axterm") == 0)
@@ -1280,6 +1264,30 @@ static int read_session_file(long *uid, long *gid)
     return 1;
 }
 
+/* Respawn the DE panel process if it exited. */
+static void poll_panel(void)
+{
+    long now = (long)time(0);
+    if (g_panel_pid > 0)
+    {
+        int st = 0;
+        long q = sys_waitpid_nb((int)g_panel_pid, &st);
+        if (q == g_panel_pid)
+        {
+            g_panel_pid = -1;
+            g_panel_retry_at = now + 1;
+        }
+        return;
+    }
+    if (now >= g_panel_retry_at)
+    {
+        if (spawn_client_now("Panel", "axpanel", 0, -1, -1))
+            g_panel_pid = g_last_spawn_pid;
+        else
+            g_panel_retry_at = now + 2;
+    }
+}
+
 /* Drive OOBE -> login -> user session -> login. Called every frame;
    only acts on transitions (process exit or retry time reached). */
 static void poll_session(void)
@@ -1360,67 +1368,25 @@ static int handle_click(int x, int y, long now)
             return 1;
         }
     }
-    if (y >= 0 && y < TOPBAR)
     {
-        if (x >= 4 && x < 96)
+        /* The panel (axpanel process) owns the top strip: clicks on it
+           go to the panel client (focus only here, no drag/resize).
+           Clicks anywhere else dismiss its menu. */
+        int psi = panel_slot();
+        int si0 = surface_find_at(x, y);
+        if (si0 >= 0 && g_surfaces[si0].panel)
         {
-            g_menu = !g_menu;
+            surface_focus(si0);
             return 1;
         }
-        if (x >= (int)scanout.w - 120 && x < (int)scanout.w - 64)
+        if (psi >= 0)
         {
-            spawn_client_now("Terminal", "axterm", 0,
-                                 g_sess_kind == SESS_USER ? g_sess_uid : -1,
-                                 g_sess_kind == SESS_USER ? g_sess_gid : -1);
-            g_menu = 0;
-            return 1;
+            uint32_t margs[1] = { g_surfaces[psi].id };
+            axw_send_event(g_surfaces[psi].id, AXW_PANEL_CLOSE_MENU, margs, 1);
         }
-        return 1;
+        if (y >= 0 && y < TOPBAR)
+            return 1; /* strip reserved for the panel */
     }
-    if (g_menu && x >= 4 && x < 244)
-    {
-        int idx = (y - TOPBAR - 4) / FONT_HEIGHT;
-        int row = 0;
-        if (idx == row++)
-        {
-            spawn_client_now("Terminal", "axterm", 0,
-                                 g_sess_kind == SESS_USER ? g_sess_uid : -1,
-                                 g_sess_kind == SESS_USER ? g_sess_gid : -1);
-            g_menu = 0;
-            return 1;
-        }
-        if (idx == row++)
-        {
-            spawn_client_now("System info", "axinfo", 0, -1, -1);
-            g_menu = 0;
-            return 1;
-        }
-        if (idx == row++)
-        {
-            g_menu = 0;
-            sys_reboot();
-            return 1;
-        }
-        if (idx == row++)
-        {
-            g_menu = 0;
-            sys_poweroff();
-            return 1;
-        }
-        for (int i = 0; i < g_napps; i++)
-        {
-            if (idx == row++)
-            {
-                spawn_client_now(g_apps[i], "axterm", "-c",
-                                 g_sess_kind == SESS_USER ? g_sess_uid : -1,
-                                 g_sess_kind == SESS_USER ? g_sess_gid : -1);
-                g_menu = 0;
-                return 1;
-            }
-        }
-        return 1;
-    }
-    g_menu = 0;
     int si = surface_find_at(x, y);
     if (si < 0)
         return 0;
@@ -1576,8 +1542,9 @@ int main(int argc, char **argv)
     /* Announce output to clients. */
     send_output_events();
 
-    /* Scan apps and start the session (OOBE/login via poll_session). */
-    scan_apps();
+    /* Start the session (OOBE/login via poll_session) and the DE
+       panel (poll_panel spawns axpanel on the first frame). */
+    printf("axdisplay: session + panel starting\n");
 
     uint64_t avg_us = AXGUI_TARGET_60_US;
     uint64_t frame_id = 0;
@@ -1647,6 +1614,9 @@ int main(int argc, char **argv)
                     case AXW_SURFACE_SET_FULLSCREEN:
                         handle_set_fullscreen(hdr.sender_id, args, nargs);
                         break;
+                    case AXW_SURFACE_SET_PANEL:
+                        handle_set_panel(hdr.sender_id);
+                        break;
                     default:
                         break;
                 }
@@ -1692,15 +1662,19 @@ int main(int argc, char **argv)
                             g_surfaces[g_hover_idx].used)
                         {
                             struct surface *old = &g_surfaces[g_hover_idx];
+                            int cox, coy;
+                            surface_content_origin(old, &cox, &coy);
                             send_pointer_event(old, AXW_POINTER_LEAVE,
-                                               g_cursor_x - (old->x + FRAME_X),
-                                               g_cursor_y - (old->y + FRAME_TOP), g_cursor_btn);
+                                               g_cursor_x - cox,
+                                               g_cursor_y - coy, g_cursor_btn);
                         }
                         if (hit)
                         {
+                            int cox, coy;
+                            surface_content_origin(hit, &cox, &coy);
                             send_pointer_event(hit, AXW_POINTER_ENTER,
-                                               g_cursor_x - (hit->x + FRAME_X),
-                                               g_cursor_y - (hit->y + FRAME_TOP), g_cursor_btn);
+                                               g_cursor_x - cox,
+                                               g_cursor_y - coy, g_cursor_btn);
                         }
                         g_hover_idx = hit_si;
                     }
@@ -1709,15 +1683,11 @@ int main(int argc, char **argv)
                     int32_t lx = 0, ly = 0;
                     if (hit)
                     {
-                        if (hit->fullscreen)
                         {
-                            lx = g_cursor_x;
-                            ly = g_cursor_y;
-                        }
-                        else
-                        {
-                            lx = g_cursor_x - (hit->x + FRAME_X);
-                            ly = g_cursor_y - (hit->y + FRAME_TOP);
+                            int cox, coy;
+                            surface_content_origin(hit, &cox, &coy);
+                            lx = g_cursor_x - cox;
+                            ly = g_cursor_y - coy;
                         }
                         surface_focus(hit_si);
                     }
@@ -1855,8 +1825,15 @@ int main(int argc, char **argv)
                     else if (pressed && kc == '`' &&
                              !(ev[i].mods & (AXINPUT_MOD_CTRL | AXINPUT_MOD_ALT)))
                     {
-                        g_menu = !g_menu;
-                        state_changed = 1;
+                        /* Menu toggle lives in axpanel now: ask it. */
+                        int psi = panel_slot();
+                        if (psi >= 0)
+                        {
+                            uint32_t margs[1] = { g_surfaces[psi].id };
+                            axw_send_event(g_surfaces[psi].id,
+                                           AXW_PANEL_TOGGLE_MENU, margs, 1);
+                            state_changed = 1;
+                        }
                     }
                     else if (g_focus_idx >= 0 && g_focus_idx < MAX_SURFACES)
                     {
@@ -1888,6 +1865,7 @@ int main(int argc, char **argv)
         reap_dead_clients();
         /* Advance OOBE -> login -> user session transitions. */
         poll_session();
+        poll_panel();
 
         /* Clock tick. */
         {

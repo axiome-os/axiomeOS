@@ -119,7 +119,7 @@ $(KERNEL_ELF): userspace include/bootsplash_assets.h
 USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	login su chmod chown vfs_test ipc_test proc_test driver_test net_test \
 	kill kxtload kxtunload syslogd oobe date burn forkt ping \
-	axterm evtest axinfo axlogin axoobe axdisplay-server \
+	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \

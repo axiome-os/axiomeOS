@@ -64,6 +64,7 @@ Binaries/date               0755  0  0  f  bin:userspace/date.elf
 Binaries/ping               0755  0  0  f  bin:userspace/ping.elf
 Binaries/axdisplay-server    0755  0  0  f  bin:userspace/axdisplay-server.elf
 Binaries/axterm             0755  0  0  f  bin:userspace/axterm.elf
+Binaries/axpanel            0755  0  0  f  bin:userspace/axpanel.elf
 Binaries/evtest             0755  0  0  f  bin:userspace/evtest.elf
 Binaries/axinfo             0755  0  0  f  bin:userspace/axinfo.elf
 Binaries/axlogin            0755  0  0  f  bin:userspace/axlogin.elf

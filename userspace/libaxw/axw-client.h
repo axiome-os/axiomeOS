@@ -98,6 +98,10 @@ int axw_surface_set_title(struct axw_surface *s, const char *title);
    client reallocates its buffer to that size and re-attaches. */
 int axw_surface_set_fullscreen(struct axw_surface *s, int on);
 
+/* Register this surface as the DE panel (top strip). Server replies
+   with AXW_SURFACE_CONFIGURE {scanout_w, 24}. */
+int axw_surface_set_panel(struct axw_surface *s);
+
 /* Get the surface's wire object ID (for event filtering). */
 uint32_t axw_surface_id(struct axw_surface *s);
 
