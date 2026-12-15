@@ -176,6 +176,15 @@ static char g_pending_title[48];
 /* ---- spawn tracking: prevent auto-spawn storm while a process starts up ---- */
 static int g_spawn_pending = 0;     /* 1 = a spawn is in flight, awaiting attach */
 static long g_spawn_pending_since = 0;
+static long g_last_spawn_pid = -1;
+
+/* ---- session state machine: OOBE -> login -> user session -> login ---- */
+enum sess_kind { SESS_OOBE = 0, SESS_LOGIN = 1, SESS_USER = 2 };
+static int g_sess_kind = SESS_OOBE;
+static long g_sess_pid = -1;     /* pid of oobe/login/USER axterm */
+static long g_sess_uid = -1;
+static long g_sess_gid = -1;
+static long g_sess_retry_at = 0;
 
 /* ---- helper: send an axw event to all clients (server broadcasts) ---- */
 
@@ -656,6 +665,10 @@ static void reap_dead_clients(void)
         int pid;
         if (!s->used || s->pid <= 0)
             continue;
+        /* The session driver owns reaping its child (it needs the exit
+           status); the generic reaper must not consume it first. */
+        if ((long)s->pid == g_sess_pid)
+            continue;
         pid = (int)s->pid;
         {
             int st = 0;
@@ -1026,22 +1039,35 @@ static int g_spawn_fails = 0;
 static int spawn_client_now(const char *title, const char *prog,
                             const char *initial, long uid, long gid)
 {
-    (void)uid; (void)gid;
     char cmd[256];
     int r;
-    if (initial && initial[0])
-        r = snprintf(cmd, sizeof(cmd), "%s%s%s", prog,
-                     initial[0] ? " " : "", initial);
+    /* Pre-auth (OOBE/login on screen) only the login/setup programs may
+       run: a menu terminal here would bypass authentication entirely. */
+    if (g_sess_kind == SESS_OOBE || g_sess_kind == SESS_LOGIN)
+    {
+        if (strcmp(prog, "axlogin") != 0 && strcmp(prog, "axoobe") != 0)
+            return 0;
+    }
+    if (uid >= 0 && gid >= 0 && strcmp(prog, "axterm") == 0)
+        r = snprintf(cmd, sizeof(cmd), "%s --user %ld %ld", prog, uid, gid);
     else
         r = snprintf(cmd, sizeof(cmd), "%s", prog);
     if (r < 0 || (size_t)r >= sizeof(cmd))
         return 0;
+    if (initial && initial[0])
+    {
+        int r2 = snprintf(cmd + r, sizeof(cmd) - (size_t)r, " %s", initial);
+        if (r2 < 0 || (size_t)(r + r2) >= sizeof(cmd))
+            return 0;
+        r += r2;
+    }
     long pid = sys_spawn_cmd(cmd, (size_t)r);
     if (pid < 0)
     {
         g_spawn_fails++;
         return 0;
     }
+    g_last_spawn_pid = pid;
     g_spawn_fails = 0;
     g_last_spawn = (long)time(0);
     g_spawn_pending = 1;
@@ -1078,6 +1104,144 @@ static int spawn_client_auto(const char *title, const char *prog,
     return spawn_client_now(title, prog, initial, uid, gid);
 }
 
+/* ---- session helpers ---- */
+
+/* True when /etc/passwd holds a "user" or "admin" account. */
+static int has_regular_user(void)
+{
+    static char text[8193];
+    int fd = open("/etc/passwd", 0);
+    size_t got = 0;
+    long r;
+    char *line;
+    if (fd < 0)
+        return 0;
+    while (got + 1 < sizeof(text))
+    {
+        r = read(fd, text + got, sizeof(text) - 1 - got);
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    close(fd);
+    text[got] = 0;
+    line = text;
+    while (*line)
+    {
+        char *nl = line;
+        char *f[7];
+        int nf = 0;
+        char *p = line;
+        while (*nl && *nl != '\n') nl++;
+        if (*nl) *nl++ = 0;
+        while (*p && nf < 7)
+        {
+            f[nf++] = p;
+            while (*p && *p != ':') p++;
+            if (*p) *p++ = 0;
+        }
+        if (nf >= 7 && f[4][0] &&
+            (strcmp(f[4], "user") == 0 || strcmp(f[4], "admin") == 0))
+            return 1;
+        line = nl;
+    }
+    return 0;
+}
+
+/* Read "uid gid" written by axlogin after a successful authenticate. */
+static int read_session_file(long *uid, long *gid)
+{
+    char buf[64];
+    int fd = open("/var/run/gui-session", 0);
+    long r;
+    char *end;
+    long u, g;
+    if (fd < 0)
+        return 0;
+    r = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (r <= 0)
+        return 0;
+    buf[r] = 0;
+    u = strtol(buf, &end, 10);
+    if (end == buf)
+        return 0;
+    while (*end == ' ' || *end == '\t')
+        end++;
+    g = strtol(end, &end, 10);
+    if (u < 0)
+        return 0;
+    if (g < 0)
+        g = u;
+    *uid = u;
+    *gid = g;
+    return 1;
+}
+
+/* Drive OOBE -> login -> user session -> login. Called every frame;
+   only acts on transitions (process exit or retry time reached). */
+static void poll_session(void)
+{
+    long now = (long)time(0);
+    if (g_sess_pid > 0)
+    {
+        int st = 0;
+        long q = sys_waitpid_nb((int)g_sess_pid, &st);
+        int kind;
+        if (q != g_sess_pid)
+            return;
+        kind = g_sess_kind;
+        g_sess_pid = -1;
+        g_spawn_pending = 0;
+        if (kind == SESS_USER)
+        {
+            g_sess_uid = -1;
+            g_sess_gid = -1;
+            g_sess_kind = SESS_LOGIN;
+            g_sess_retry_at = now;
+        }
+        else if (kind == SESS_OOBE)
+        {
+            g_sess_retry_at = now + 1;
+        }
+        else /* SESS_LOGIN */
+        {
+            long uid, gid;
+            if (st == 0 && read_session_file(&uid, &gid))
+            {
+                g_sess_uid = uid;
+                g_sess_gid = gid;
+                g_sess_kind = SESS_USER; /* set before spawn: guard */
+                if (spawn_client_now("Terminal", "axterm", 0, uid, gid))
+                {
+                    g_sess_pid = g_last_spawn_pid;
+                    return;
+                }
+                g_sess_kind = SESS_LOGIN;
+            }
+            g_sess_retry_at = now + 1;
+        }
+        return;
+    }
+    if ((g_sess_kind == SESS_OOBE || g_sess_kind == SESS_LOGIN) &&
+        now >= g_sess_retry_at)
+    {
+        if (g_sess_kind == SESS_OOBE && !has_regular_user())
+        {
+            if (spawn_client_now("First-boot setup", "axoobe", 0, -1, -1))
+                g_sess_pid = g_last_spawn_pid;
+            else
+                g_sess_retry_at = now + 2;
+            return;
+        }
+        g_sess_kind = SESS_LOGIN;
+        if (spawn_client_now("Login", "axlogin", 0, -1, -1))
+            g_sess_pid = g_last_spawn_pid;
+        else
+            g_sess_retry_at = now + 2;
+    }
+}
+
 /* ---- click handling ---- */
 
 static int handle_click(int x, int y, long now)
@@ -1092,7 +1256,9 @@ static int handle_click(int x, int y, long now)
         }
         if (x >= (int)scanout.w - 120 && x < (int)scanout.w - 64)
         {
-            spawn_client_now("Terminal", "axterm", 0, -1, -1);
+            spawn_client_now("Terminal", "axterm", 0,
+                                 g_sess_kind == SESS_USER ? g_sess_uid : -1,
+                                 g_sess_kind == SESS_USER ? g_sess_gid : -1);
             g_menu = 0;
             return 1;
         }
@@ -1104,7 +1270,9 @@ static int handle_click(int x, int y, long now)
         int row = 0;
         if (idx == row++)
         {
-            spawn_client_now("Terminal", "axterm", 0, -1, -1);
+            spawn_client_now("Terminal", "axterm", 0,
+                                 g_sess_kind == SESS_USER ? g_sess_uid : -1,
+                                 g_sess_kind == SESS_USER ? g_sess_gid : -1);
             g_menu = 0;
             return 1;
         }
@@ -1130,7 +1298,9 @@ static int handle_click(int x, int y, long now)
         {
             if (idx == row++)
             {
-                spawn_client_now(g_apps[i], "axterm", "-c", -1, -1);
+                spawn_client_now(g_apps[i], "axterm", "-c",
+                                 g_sess_kind == SESS_USER ? g_sess_uid : -1,
+                                 g_sess_kind == SESS_USER ? g_sess_gid : -1);
                 g_menu = 0;
                 return 1;
             }
@@ -1268,9 +1438,8 @@ int main(int argc, char **argv)
     /* Announce output to clients. */
     send_output_events();
 
-    /* Scan apps and seed desktop. */
+    /* Scan apps and start the session (OOBE/login via poll_session). */
     scan_apps();
-    spawn_client_now("Terminal", "axterm", 0, -1, -1);
 
     uint64_t avg_us = AXGUI_TARGET_60_US;
     uint64_t frame_id = 0;
@@ -1516,6 +1685,8 @@ int main(int argc, char **argv)
 
         /* Reap surfaces/buffers of exited client processes. */
         reap_dead_clients();
+        /* Advance OOBE -> login -> user session transitions. */
+        poll_session();
 
         /* Clock tick. */
         {

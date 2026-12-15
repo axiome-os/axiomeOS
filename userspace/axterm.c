@@ -1297,10 +1297,10 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--user") == 0 && i + 2 < argc)
         {
             long u, g;
-            char *end;
-            u = strtol(argv[i + 1], &end, 10);
-            g = strtol(argv[i + 2], &end, 10);
-            if (*end == 0 && u >= 0 && g >= 0)
+            char *end_u, *end_g;
+            u = strtol(argv[i + 1], &end_u, 10);
+            g = strtol(argv[i + 2], &end_g, 10);
+            if (*end_u == 0 && *end_g == 0 && u >= 0 && g >= 0)
             {
                 uid = (int)u;
                 gid = (int)g;

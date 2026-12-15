@@ -34,6 +34,49 @@ static void set_status(const char *s){
     if(st && s) strncpy(st->text,s,sizeof(st->text)-1);
 }
 
+/* After a successful authenticate, hand the uid/gid to the display
+   server through /var/run/gui-session ("uid gid") so it can spawn the
+   user session dropped to that user. Best-effort: on any failure the
+   server falls back to spawning unprivileged-by-inheritance. */
+static void write_session_file(const char *user, int uid){
+    int gid=uid;
+    static char text[8193];
+    int fd=open("/etc/passwd",O_RDONLY);
+    if(fd>=0){
+        size_t got=0; long r;
+        while(got+1<sizeof(text)){
+            r=read(fd,text+got,sizeof(text)-1-got);
+            if(r<=0) break;
+            got+=(size_t)r;
+        }
+        close(fd);
+        text[got]=0;
+        char *line=text;
+        while(*line){
+            char *nl=line; char *f[7]; int nf=0; char *p=line;
+            while(*nl && *nl!='\n') nl++;
+            if(*nl)*nl++=0;
+            while(*p && nf<7){
+                f[nf++]=p;
+                while(*p && *p!=':') p++;
+                if(*p)*p++=0;
+            }
+            if(nf>=4 && strcmp(f[0],user)==0){
+                gid=atoi(f[3]);
+                break;
+            }
+            line=nl;
+        }
+    }
+    fd=open("/var/run/gui-session",O_WRONLY|O_CREAT|O_TRUNC);
+    if(fd>=0){
+        char buf[32];
+        int n=snprintf(buf,sizeof(buf),"%d %d\n",uid,gid);
+        if(n>0){ long w=write(fd,buf,(size_t)n); (void)w; }
+        close(fd);
+    }
+}
+
 static int do_login(void){
     axmui_view_t *uview=axmui_view_find(axmui_window_root(g_win),"user");
     axmui_view_t *pview=axmui_view_find(axmui_window_root(g_win),"pass");
@@ -45,13 +88,15 @@ static int do_login(void){
     char user[32]; char pass[64];
     strncpy(user, uview->value, sizeof(user)-1); user[31]=0;
     strncpy(pass, pview->value, sizeof(pass)-1); pass[63]=0;
-    if(sys_authenticate(user, pass)<0){
+    int uid=sys_authenticate(user, pass); /* uid >= 0 on success */
+    if(uid<0){
         memset(pass,0,sizeof(pass));
         login_scrub(pview);
         set_status("Login failed.");
         return 0;
     }
     memset(pass,0,sizeof(pass));
+    write_session_file(user, uid);
     set_status("");
     g_login_ok = 1;
     if(g_app) g_app->running=0;
