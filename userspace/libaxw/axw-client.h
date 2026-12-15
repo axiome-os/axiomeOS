@@ -102,6 +102,10 @@ int axw_surface_set_fullscreen(struct axw_surface *s, int on);
    with AXW_SURFACE_CONFIGURE {scanout_w, 24}. */
 int axw_surface_set_panel(struct axw_surface *s);
 
+/* Ask the server to end the user session and return to the login
+   screen (panel surface only). */
+int axw_panel_logout(struct axw_surface *s);
+
 /* Get the surface's wire object ID (for event filtering). */
 uint32_t axw_surface_id(struct axw_surface *s);
 

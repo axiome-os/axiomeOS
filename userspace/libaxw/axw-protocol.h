@@ -61,6 +61,9 @@
    reserves the top strip from window placement. The panel client
    re-attaches taller buffers to show its menu dropdown over windows. */
 #define AXW_SURFACE_SET_PANEL          7
+/* Client -> server: panel asks to end the user session (back to login).
+   Sent by the panel surface owner (axpanel menu "Log out"). */
+#define AXW_PANEL_LOGOUT               8
 /* Server -> panel-process events (sender = panel surface id). */
 #define AXW_PANEL_TOGGLE_MENU          14
 #define AXW_PANEL_CLOSE_MENU           15
