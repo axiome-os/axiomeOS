@@ -1192,7 +1192,11 @@ static int shell_spawn(struct shell_session *s, int uid, int gid)
     s->slave = -1;
     /* PTY instead of pipes: the shell (and everything it runs) must see
        a tty on stdin/stdout (isatty, job fg routing for Ctrl-C). */
-    master = open("/devices/ptmx", O_RDWR);
+    /* Canonical devfs mount is /Devices (there is no /devices alias;
+       lowercase opens fail). Fall back to lowercase for robustness. */
+    master = open("/Devices/ptmx", O_RDWR);
+    if (master < 0)
+        master = open("/devices/ptmx", O_RDWR);
     if (master < 0)
         return -1;
     if (ioctl(master, PTY_IOC_GETIDX, &slot) < 0 || slot < 0)
@@ -1202,8 +1206,13 @@ static int shell_spawn(struct shell_session *s, int uid, int gid)
     }
     {
         char path[32];
-        snprintf(path, sizeof(path), "/devices/pts%d", slot);
+        snprintf(path, sizeof(path), "/Devices/pts%d", slot);
         slave = open(path, O_RDWR);
+        if (slave < 0)
+        {
+            snprintf(path, sizeof(path), "/devices/pts%d", slot);
+            slave = open(path, O_RDWR);
+        }
     }
     if (slave < 0)
     {
