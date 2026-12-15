@@ -149,7 +149,11 @@
 #define SYS_MOUNTLIST   98   /* mountlist(struct mount_info *, max) -> count */
 #define SYS_SETTIME     99   /* settime(utc_seconds): admin only */
 
-#define __SYS_LAST       100   /* one past the highest number */
+/* ---- heartbeat watchdog (sd_notify-lite, PR9) ---- */
+#define SYS_WATCHDOG_REGISTER 100 /* sys_watchdog_register(period_ms): 0=off */
+#define SYS_WATCHDOG_PING     101 /* sys_watchdog_ping(): feed the watchdog */
+
+#define __SYS_LAST       102   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

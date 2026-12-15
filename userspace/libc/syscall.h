@@ -262,6 +262,12 @@ void *mmap(int fd, uint64_t off, uint64_t virt, size_t len,
 int munmap(uint64_t addr, size_t len);
 void *brk(void *addr);
 
+/* Heartbeat watchdog (SYS_WATCHDOG_REGISTER 100 / SYS_WATCHDOG_PING 101):
+   arm a period in ms (0 disarms), then ping at least that often or the
+   kernel SIGKILLs this thread. */
+int sys_watchdog_register(unsigned long period_ms);
+int sys_watchdog_ping(void);
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path);
 long kxtunload(const char *name);

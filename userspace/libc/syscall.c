@@ -320,6 +320,17 @@ void *brk(void *addr)
     return (void *)ax_syscall6(SYS_BRK, (long)addr, 0, 0, 0, 0, 0);
 }
 
+int sys_watchdog_register(unsigned long period_ms)
+{
+    return (int)ax_syscall6(SYS_WATCHDOG_REGISTER, (long)period_ms, 0, 0, 0,
+                            0, 0);
+}
+
+int sys_watchdog_ping(void)
+{
+    return (int)ax_syscall6(SYS_WATCHDOG_PING, 0, 0, 0, 0, 0, 0);
+}
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path)
 {

@@ -56,6 +56,10 @@ struct unit {
     enum restart_policy policy;
     int  maxfail;               /* 0 = unlimited restarts */
     long pid;                   /* current child pid, or -1 */
+    long watchdog_ms;           /* heartbeat period the service arms via
+                                   sys_watchdog_register (0 = none); the
+                                   kernel SIGKILLs on expiry and the
+                                   restart policy below then applies */
     enum unit_state state;
     int  restarts;              /* total (re)start attempts */
     int  fails;                 /* consecutive failures */
@@ -225,6 +229,8 @@ static int load_config(const char *path)
                         cur->policy = parse_policy(val);
                     else if (strcmp(key, "maxfail") == 0)
                         cur->maxfail = atoi(val);
+                    else if (strcmp(key, "watchdog_ms") == 0)
+                        cur->watchdog_ms = atol(val);
                     /* unknown keys (e.g. "log") are ignored as metadata */
                 }
             }
@@ -301,6 +307,8 @@ static int start_unit(struct unit *u)
     while (ni--) msg[n++] = num[ni];
     msg[n] = 0;
     log_evt(u->name, msg);
+    if (u->watchdog_ms > 0)
+        log_evt(u->name, "heartbeat watchdog armed (kernel-enforced)");
     return 0;
 }
 

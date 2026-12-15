@@ -108,6 +108,17 @@ owner chains to print wait cycles. This is deliberately not full
 lockdep: no lock classes, no proofs, 64-lock/64-thread tables.
 `bugtest=lockcycle` and `bugtest=hung` exercise both detectors.
 
+## Heartbeat supervision (PR9)
+
+User threads arm a period with `sys_watchdog_register(ms)` (0 disarms)
+and feed it with `sys_watchdog_ping()`; the watchdog thread SIGKILLs
+threads that miss their deadline, after which init's restart policy
+applies as for any crash. `/etc/axiome-init.conf` units may declare
+`watchdog_ms=…` (documented/logged by init; enforcement is in-kernel).
+Kernel-thread liveness uses zombie detection (the fbflush thread
+blocks idle legitimately): a dead fbflush is respawned by the watchdog.
+`/bin/wdtest <ok|stall>` is the test program.
+
 ## What bugcheck may not use
 
 No heap, no PMM, no scheduler, no mutexes/spinlocks, no VFS, no
