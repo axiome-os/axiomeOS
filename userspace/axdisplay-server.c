@@ -567,12 +567,14 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         s->y = 0;
         s->z = g_next_z++;
     }
-    if (created)
+    if (created && !s->panel)
     {
         /* Focus the newest surface immediately: without this, keyboard
            input goes nowhere until the user first moves/clicks the
            mouse over the window (g_focus_idx starts at -1), which is
-           why typing in a just-opened OOBE/login window did nothing. */
+           why typing in a just-opened OOBE/login window did nothing.
+           The panel is exempt (it registers via SET_PANEL after attach
+           and must never steal typing from a real window). */
         surface_focus((int)(s - g_surfaces));
     }
     s->frame_dirty = 1;
@@ -759,6 +761,27 @@ static void handle_set_panel(uint32_t sender_id)
     s->x = 0;
     s->y = 0;
     s->z = g_next_z++;
+    /* If the panel grabbed keyboard focus by attaching first (boot
+       race with OOBE/login), hand focus to the topmost real window. */
+    if (g_focus_idx == (int)(s - g_surfaces))
+    {
+        int best = -1;
+        uint32_t best_z = 0;
+        int i;
+        for (i = 0; i < MAX_SURFACES; i++)
+        {
+            struct surface *t = &g_surfaces[i];
+            if (t->used && !t->dead && !t->panel &&
+                (best < 0 || t->z > best_z))
+            {
+                best = i;
+                best_z = t->z;
+            }
+        }
+        g_focus_idx = best;
+        if (best >= 0)
+            g_surfaces[best].z = g_next_z++;
+    }
     s->frame_dirty = 1;
     g_full_render = 1;
     g_need_render = 1;
@@ -1689,7 +1712,12 @@ int main(int argc, char **argv)
                             lx = g_cursor_x - cox;
                             ly = g_cursor_y - coy;
                         }
-                        surface_focus(hit_si);
+                        /* Crossing the panel strip must not steal
+                           keyboard focus from the window below; the
+                           panel takes focus only on an explicit click
+                           (handle_click panel branch). */
+                        if (!hit->panel)
+                            surface_focus(hit_si);
                     }
 
                     /* Wheel step -> AXW_POINTER_AXIS (+1 = up/back). */

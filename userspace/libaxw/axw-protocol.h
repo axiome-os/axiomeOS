@@ -96,10 +96,16 @@
 #define AXW_POINTER_ENTER              4
 #define AXW_POINTER_LEAVE              5
 
-/* ---- keyboard events (server -> client) ---- */
-#define AXW_KEYBOARD_KEYMAP            0
-#define AXW_KEYBOARD_KEY               1
-#define AXW_KEYBOARD_MODIFIERS         2
+/* ---- keyboard events (server -> client) ----
+   Keyboard opcodes MUST NOT overlap pointer opcodes (0..5): clients
+   dispatch on opcode after filtering by surface id, and both pointer
+   and keyboard events share that sender. AXW_KEYBOARD_KEY used to be 1,
+   identical to AXW_POINTER_BUTTON, so axmui (which checks pointer
+   first) swallowed every keystroke as a mouse button event and text
+   input in axinfo/axlogin/axoobe never worked over axw. */
+#define AXW_KEYBOARD_KEYMAP            16
+#define AXW_KEYBOARD_KEY               17
+#define AXW_KEYBOARD_MODIFIERS         18
 /* AXW_KEYBOARD_KEY args: {surface_id, keycode, mods | press_flag}.
    Low byte bits mirror AXINPUT_MOD_* (kernel/input_abi.h); bit 8
    (AXW_KEY_FLAG_PRESS) is set for presses, clear for releases. */
