@@ -75,6 +75,10 @@ endif
 # Linux-like aliases: discrete vs integrated VGA variant
 QEMU_GPU_2D ?= virtio-vga
 
+# Logical CPUs presented to QEMU. SMP bring-up is exercised with
+# `make run QEMU_CPUS=4` or the `run-smp` convenience target.
+QEMU_CPUS ?= 1
+
 # Partition geometry (must stay in sync with tools/mkpart.py).
 BOOT_PART_LBA     := 2048
 BOOT_PART_SECTORS := 129024
@@ -95,7 +99,7 @@ DISK_PATH := $(BUILD_DIR)/disk.img
 # of them changes (a userspace .elf or a .kxt), the ROOT partition rebuilds.
 MANIFEST_BINS := $(shell sed -n 's/.*[[:space:]]bin:\([^[:space:]]*\).*/\1/p' root_manifest.txt)
 
-.PHONY: all kernel bootloader userspace iso run run-2d run-3d run-venus run-iso run-fb run-usb debug test test-hid clean distclean install disk.img assets
+.PHONY: all kernel bootloader userspace iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets
 
 all: iso
 
@@ -322,7 +326,7 @@ disk.img: $(DISK_PATH)
 run: disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display $(QEMU_DISPLAY) \
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY) \
 		-device $(QEMU_GPU_DEVICE) \
 		-netdev user,id=net0 \
 		-device virtio-net-pci,netdev=net0
@@ -331,7 +335,7 @@ run: disk.img
 run-2d: disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display $(QEMU_DISPLAY_2D) \
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY_2D) \
 		-device $(QEMU_GPU_2D) \
 		-netdev user,id=net0 \
 		-device virtio-net-pci,netdev=net0
@@ -339,12 +343,16 @@ run-2d: disk.img
 # Explicit 3D alias (same as default run, for symmetry)
 run-3d: run
 
+# SMP smoke target: 4 logical CPUs (see docs/smp.md).
+run-smp: QEMU_CPUS=4
+run-smp: run
+
 # Venus/GFXStream blob path (Linux virtio_gpu_object.c blob + host_visible_mm)
 # Requires QEMU 6.0+ with -object memory-backend-memfd and hostmem
 run-venus: disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display sdl,gl=on \
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display sdl,gl=on \
 		-device virtio-gpu-gl-pci,hostmem=4G,blob=true,venus=true \
 		-netdev user,id=net0 \
 		-device virtio-net-pci,netdev=net0
@@ -353,7 +361,7 @@ run-iso: iso disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-cdrom $(BUILD_DIR)/axiome.iso \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display $(QEMU_DISPLAY) \
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY) \
 		-device $(QEMU_GPU_DEVICE) \
 		-netdev user,id=net0 \
 		-device virtio-net-pci,netdev=net0
@@ -361,12 +369,12 @@ run-iso: iso disk.img
 run-fb: disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display $(QEMU_DISPLAY) -device $(QEMU_GPU_DEVICE)
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY) -device $(QEMU_GPU_DEVICE)
 
 run-usb: disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display $(QEMU_DISPLAY) \
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY) \
 		-device $(QEMU_GPU_DEVICE) \
 		-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 \
 		-device usb-mouse,bus=xhci.0 \
@@ -601,7 +609,7 @@ test-hid: $(BUILD_DIR)/tests/hid_boot_test
 debug: disk.img
 	qemu-system-x86_64 $(OVMF_ARGS) \
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
-		-m 512M -serial stdio -display $(QEMU_DISPLAY) -device $(QEMU_GPU_DEVICE) -s -S
+		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY) -device $(QEMU_GPU_DEVICE) -s -S
 
 install: disk.img
 	$(SUDO) $(CURDIR)/tools/install.sh $(DEV) $(BUILD_DIR)

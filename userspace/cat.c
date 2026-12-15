@@ -23,8 +23,10 @@ static void usage(void)
     puts("      --help             display this help and exit");
 }
 
-/* Stream a file descriptor through the line-numbering / squeezing logic. */
-static void cat_fd(int fd)
+/* Stream a file descriptor through the line-numbering / squeezing logic.
+   Per-byte reads/writes: only used for interactive stdin, where chunked
+   reads would block waiting to fill the buffer before echoing. */
+static void cat_fd_slow(int fd)
 {
     unsigned long lineno = 0;
     int at_start = 1;
@@ -66,6 +68,137 @@ static void cat_fd(int fd)
             putchar(b);
         }
     }
+}
+
+#define CAT_BUFSZ 8192
+static unsigned char cat_inbuf[CAT_BUFSZ];
+static unsigned char cat_outbuf[CAT_BUFSZ];
+static int cat_outlen;
+
+static void cat_flush(void)
+{
+    int off = 0;
+    while (off < cat_outlen)
+    {
+        long w = write(1, cat_outbuf + off, (size_t)(cat_outlen - off));
+        if (w <= 0)
+            break;
+        off += (int)w;
+    }
+    cat_outlen = 0;
+}
+
+static void cat_putc(unsigned char c)
+{
+    if (cat_outlen >= CAT_BUFSZ)
+        cat_flush();
+    cat_outbuf[cat_outlen++] = c;
+}
+
+/* Append "%6lu\t" without going through stdio (ordering vs cat_putc). */
+static void cat_num(unsigned long v)
+{
+    char rev[32];
+    char digits[32];
+    int rn = 0, n = 0, i;
+    if (v == 0)
+        digits[n++] = '0';
+    else
+    {
+        while (v)
+        {
+            rev[rn++] = (char)('0' + (v % 10));
+            v /= 10;
+        }
+        while (rn > 0)
+            digits[n++] = rev[--rn];
+    }
+    for (i = n; i < 6; i++)
+        cat_putc(' ');
+    for (i = 0; i < n; i++)
+        cat_putc((unsigned char)digits[i]);
+    cat_putc('\t');
+}
+
+/* Buffered streaming for real files/devices: the per-byte path cost
+   one syscall (plus a full FS chain/extent walk) per byte. */
+static void cat_fd_buffered(int fd)
+{
+    unsigned long lineno = 0;
+    int at_start = 1;
+    unsigned long blank_run = 0;
+
+    if (!opt_number && !opt_nonblank && !opt_squeeze && !opt_showends)
+    {
+        for (;;)
+        {
+            long r = read(fd, cat_inbuf, sizeof(cat_inbuf));
+            if (r <= 0)
+                return;
+            long off = 0;
+            while (off < r)
+            {
+                long w = write(1, cat_inbuf + off, (size_t)(r - off));
+                if (w <= 0)
+                    return;
+                off += w;
+            }
+        }
+    }
+
+    cat_outlen = 0;
+    for (;;)
+    {
+        long r = read(fd, cat_inbuf, sizeof(cat_inbuf));
+        if (r <= 0)
+            break;
+        for (long i = 0; i < r; i++)
+        {
+            unsigned char b = cat_inbuf[i];
+            if (at_start)
+            {
+                if (b == '\n')
+                {
+                    blank_run++;
+                    if (opt_squeeze && blank_run > 1)
+                        continue;
+                    if (opt_number && !opt_nonblank)
+                        cat_num(++lineno);
+                    if (opt_showends)
+                        cat_putc('$');
+                    cat_putc('\n');
+                    continue;
+                }
+                blank_run = 0;
+                if (opt_number || opt_nonblank)
+                    cat_num(++lineno);
+                at_start = 0;
+            }
+            if (b == '\n')
+            {
+                if (opt_showends)
+                    cat_putc('$');
+                cat_putc('\n');
+                at_start = 1;
+            }
+            else
+            {
+                cat_putc(b);
+            }
+        }
+        cat_flush();
+    }
+    cat_flush();
+}
+
+static void cat_fd(int fd)
+{
+    /* stdin stays per-char (interactive tty semantics); opened files
+       and devices stream in chunks. */
+    if (fd == 0)
+        cat_fd_slow(fd);
+    else
+        cat_fd_buffered(fd);
 }
 
 int main(int argc, char **argv)

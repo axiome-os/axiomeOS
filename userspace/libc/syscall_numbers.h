@@ -128,8 +128,9 @@
 /* ---- system services ---- */
 #define SYS_GETRANDOM   80   /* getrandom(buf, len)                  */
 #define SYS_SET_TLS     81   /* set_thread_area(...)                */
+#define SYS_SETFG       82   /* sys_setfg(pid): tty foreground pid for Ctrl-C */
 
-#define __SYS_LAST        82   /* one past the highest number */
+#define __SYS_LAST        83   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

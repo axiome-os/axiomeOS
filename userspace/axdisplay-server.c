@@ -121,6 +121,7 @@ struct surface {
     uint32_t buffer_id;
     int dirty;
     int32_t dirty_x, dirty_y, dirty_w, dirty_h;
+    int frame_dirty; /* geometry/focus changed: needs full composite */
     char title[48];
     int focused;
     int dragging;
@@ -148,12 +149,15 @@ static uint32_t g_next_buffer_id = 1;
 static int32_t g_cursor_x = 0;
 static int32_t g_cursor_y = 0;
 static uint32_t g_cursor_btn = 0;
-static uint8_t g_cursor_save[CURS_W * CURS_H];
+static uint32_t g_cursor_save[CURS_W * CURS_H]; /* pixels: must be 32-bit (was uint8_t: restore wrote back only the blue byte) */
 static int g_cursor_save_ok = 0;
 static int g_cursor_save_x = 0, g_cursor_save_y = 0;
 
 /* ---- shell state ---- */
 static int g_menu = 0;
+/* Set when the persistent scanout must be fully repainted (surface
+   create/destroy, geometry or focus change, menu toggle). */
+static int g_full_render = 1;
 static char g_apps[16][64];
 static int g_napps = 0;
 static int g_focus_idx = -1;    /* index into g_surfaces */
@@ -226,6 +230,7 @@ static struct surface *surface_alloc(uint32_t id, long pid)
                 s->y = (int)scanout.h - 8 - (int)(FRAME_TOP + FRAME_BOT);
             if (s->y < TOPBAR) s->y = TOPBAR;
             snprintf(s->title, sizeof(s->title), "Window");
+            s->frame_dirty = 1;
             return s;
         }
     }
@@ -237,6 +242,7 @@ static void surface_free(struct surface *s)
     if (!s) return;
     s->used = 0;
     s->dead = 1;
+    g_full_render = 1; /* underlying pixels must be repainted */
     if (g_focus_idx >= 0 && &g_surfaces[g_focus_idx] == s)
         g_focus_idx = -1;
     if (g_drag_idx >= 0 && &g_surfaces[g_drag_idx] == s)
@@ -248,8 +254,12 @@ static void surface_focus(int idx)
     if (idx < 0 || idx >= MAX_SURFACES || !g_surfaces[idx].used)
         return;
     for (int i = 0; i < MAX_SURFACES; i++)
-        g_surfaces[i].focused = 0;
-    g_surfaces[idx].focused = 1;
+    {
+        int nf = (i == idx);
+        if (g_surfaces[i].used && g_surfaces[i].focused != nf)
+            g_surfaces[i].frame_dirty = 1;
+        g_surfaces[i].focused = nf;
+    }
     g_focus_idx = idx;
 }
 
@@ -466,6 +476,7 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     if (s->y < TOPBAR) s->y = TOPBAR;
     s->w = b->width;
     s->h = b->height;
+    s->frame_dirty = 1;
     s->dirty = 1;
     s->dirty_x = 0;
     s->dirty_y = 0;
@@ -492,11 +503,30 @@ static void handle_damage(uint32_t sender_id, const uint32_t *args, int nargs)
     struct surface *s = surface_find(surface_id);
     if (!s)
         return;
+    /* Union with any not-yet-composited damage from this surface. */
+    if (s->dirty && s->dirty_w > 0 && s->dirty_h > 0)
+    {
+        int32_t x0 = s->dirty_x < x ? s->dirty_x : x;
+        int32_t y0 = s->dirty_y < y ? s->dirty_y : y;
+        int32_t x1 = s->dirty_x + s->dirty_w;
+        int32_t y1 = s->dirty_y + s->dirty_h;
+        if (x + w > x1)
+            x1 = x + w;
+        if (y + h > y1)
+            y1 = y + h;
+        s->dirty_x = x0;
+        s->dirty_y = y0;
+        s->dirty_w = x1 - x0;
+        s->dirty_h = y1 - y0;
+    }
+    else
+    {
+        s->dirty_x = x;
+        s->dirty_y = y;
+        s->dirty_w = w;
+        s->dirty_h = h;
+    }
     s->dirty = 1;
-    s->dirty_x = x;
-    s->dirty_y = y;
-    s->dirty_w = w;
-    s->dirty_h = h;
     g_need_render = 1;
 }
 
@@ -592,11 +622,14 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
         if (cw > 0 && ch > 0)
             blit_buffer_to_fb(dst, b, content_x, content_y, sx, sy, cw, ch);
         s->dirty = 0;
+        s->dirty_w = 0;
+        s->dirty_h = 0;
     }
     else if (!b || !b->map)
     {
         axgui_fill(dst, content_x, content_y, content_w, content_h, D_WinBG);
     }
+    s->frame_dirty = 0;
 }
 
 static void render_topbar(struct axgui_fb *fb)
@@ -641,8 +674,117 @@ static void render_menu(struct axgui_fb *fb)
     }
 }
 
+/* Blit only the damaged sub-rect of one surface's content (persistent
+   scanout path). Falls back to the full content rect when no valid
+   damage rect is recorded (e.g. bare commit). */
+static void blit_dirty_surface(struct surface *s)
+{
+    struct buffer *b = buffer_find(s->buffer_id);
+    if (!b || !b->map)
+    {
+        s->dirty = 0;
+        s->dirty_w = 0;
+        s->dirty_h = 0;
+        return;
+    }
+    int32_t dx = 0, dy = 0;
+    int32_t dw = (int32_t)s->w, dh = (int32_t)s->h;
+    if (s->dirty_w > 0 && s->dirty_h > 0)
+    {
+        dx = s->dirty_x;
+        dy = s->dirty_y;
+        dw = s->dirty_w;
+        dh = s->dirty_h;
+        if (dx < 0) { dw += dx; dx = 0; }
+        if (dy < 0) { dh += dy; dy = 0; }
+        if (dx + dw > (int32_t)s->w) dw = (int32_t)s->w - dx;
+        if (dy + dh > (int32_t)s->h) dh = (int32_t)s->h - dy;
+    }
+    if (dw > 0 && dh > 0)
+    {
+        int32_t dest_x = s->x + FRAME_X + dx;
+        int32_t dest_y = s->y + FRAME_TOP + dy;
+        if (dest_x < 0) { dw += dest_x; dx -= dest_x; dest_x = 0; }
+        if (dest_y < 0) { dh += dest_y; dy -= dest_y; dest_y = 0; }
+        if (dest_x + dw > (int32_t)scanout.w) dw = (int32_t)scanout.w - dest_x;
+        if (dest_y + dh > (int32_t)scanout.h) dh = (int32_t)scanout.h - dest_y;
+        if (dw > 0 && dh > 0)
+            blit_buffer_to_fb(&scanout, b, dest_x, dest_y, dx, dy, dw, dh);
+    }
+    s->dirty = 0;
+    s->dirty_w = 0;
+    s->dirty_h = 0;
+}
+
+/* Persistent-scanout frame: repaint topbar + dirty surface sub-rects
+   only. Caller guarantees no frame-dirty/overlapped surfaces and no
+   menu state change (see render_frame dispatch). */
+static void render_frame_simple(void)
+{
+    cursor_restore(&scanout);
+    render_topbar(&scanout);
+    for (int i = 0; i < MAX_SURFACES; i++)
+    {
+        struct surface *s = &g_surfaces[i];
+        if (!s->used || s->dead || !s->dirty || s->frame_dirty)
+            continue;
+        blit_dirty_surface(s);
+    }
+    cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
+    draw_cursor(&scanout, g_cursor_x, g_cursor_y);
+    drm_page_flip(crtc_id, scanout_handle, 0);
+}
+
 static void render_frame(void)
 {
+    static int last_menu = -1;
+    if (g_menu != last_menu)
+    {
+        g_full_render = 1;
+        last_menu = g_menu;
+    }
+    if (!g_full_render)
+    {
+        int need_full = g_menu ? 1 : 0;
+        for (int i = 0; i < MAX_SURFACES && !need_full; i++)
+        {
+            struct surface *s = &g_surfaces[i];
+            if (!s->used || s->dead)
+                continue;
+            if (s->frame_dirty)
+            {
+                need_full = 1;
+                break;
+            }
+            if (!s->dirty)
+                continue;
+            /* A dirty surface overlapped by a higher one cannot use
+               the clipped path (z-order would break). */
+            int fx = s->x, fy = s->y;
+            int fw = (int)s->w + FRAME_X * 2;
+            int fh = FRAME_TOP + (int)s->h + FRAME_BOT;
+            for (int j = i + 1; j < MAX_SURFACES; j++)
+            {
+                struct surface *t = &g_surfaces[j];
+                if (!t->used || t->dead)
+                    continue;
+                int tx = t->x, ty = t->y;
+                int tw = (int)t->w + FRAME_X * 2;
+                int th = FRAME_TOP + (int)t->h + FRAME_BOT;
+                if (fx < tx + tw && tx < fx + fw &&
+                    fy < ty + th && ty < fy + fh)
+                {
+                    need_full = 1;
+                    break;
+                }
+            }
+        }
+        if (!need_full)
+        {
+            render_frame_simple();
+            return;
+        }
+    }
     cursor_restore(&scanout);
 
     /* Clear scanout. */
@@ -668,6 +810,7 @@ static void render_frame(void)
 
     /* Present via DRM page flip. */
     drm_page_flip(crtc_id, scanout_handle, 0);
+    g_full_render = 0;
 }
 
 /* ---- app scanning ---- */
@@ -1029,7 +1172,9 @@ int main(int argc, char **argv)
                     g_cursor_x = nx;
                     g_cursor_y = ny;
 
-                    uint32_t new_btn = ev[i].code;
+                    /* Wheel bits are transient steps, not held buttons:
+                       keep them out of the button-transition state. */
+                    uint32_t new_btn = ev[i].code & 0x07u;
                     uint32_t pressed = new_btn & ~g_cursor_btn;
                     uint32_t released = ~new_btn & g_cursor_btn;
                     g_cursor_btn = new_btn;
@@ -1045,6 +1190,15 @@ int main(int argc, char **argv)
                         lx = g_cursor_x - (hit->x + FRAME_X);
                         ly = g_cursor_y - (hit->y + FRAME_TOP);
                         surface_focus(hit_si);
+                    }
+
+                    /* Wheel step -> AXW_POINTER_AXIS (+1 = up/back). */
+                    if (hit && (ev[i].code &
+                                (AXINPUT_BTN_WHEEL_UP | AXINPUT_BTN_WHEEL_DOWN)))
+                    {
+                        int32_t steps = (ev[i].code & AXINPUT_BTN_WHEEL_UP) ? 1 : -1;
+                        send_pointer_event(hit, AXW_POINTER_AXIS, lx, ly,
+                                           (uint32_t)steps);
                     }
 
                     if (pressed || released || mouse_moved)
@@ -1081,6 +1235,7 @@ int main(int argc, char **argv)
                                     w->x = (int)scanout.w - 40;
                                 if (w->y > (int)scanout.h - 40)
                                     w->y = (int)scanout.h - 40;
+                                w->frame_dirty = 1;
                                 g_need_render = 1;
                             }
                         }

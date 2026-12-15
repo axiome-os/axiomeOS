@@ -145,6 +145,10 @@ long sys_waitpid(int pid, int *status)
 {
     return ax_syscall6(SYS_WAITPID, (long)pid, (long)status, 0, 0, 0, 0);
 }
+long sys_setfg(int pid)
+{
+    return ax_syscall6(SYS_SETFG, (long)pid, 0, 0, 0, 0, 0);
+}
 long sys_waitpid_nb(int pid, int *status)
 {
     return ax_syscall6(SYS_WAITPID_NB, (long)pid, (long)status, 0, 0, 0, 0);

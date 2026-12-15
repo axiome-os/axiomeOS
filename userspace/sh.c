@@ -559,8 +559,9 @@ static int run_pipe(char *left, char *right)
     dup2(sav0, 0);
     if (sav0 != 0) close(sav0);
 
-    if (p1 > 0) sys_waitpid((int)p1, 0);
-    if (p2 > 0) sys_waitpid((int)p2, 0);
+    if (p1 > 0) { sys_setfg((int)p1); sys_waitpid((int)p1, 0); }
+    if (p2 > 0) { sys_setfg((int)p2); sys_waitpid((int)p2, 0); }
+    sys_setfg(0);
     if (p1 < 0) printf("sh: %s: command not found\n", left);
     if (p2 < 0) printf("sh: %s: command not found\n", right);
     return 0;
@@ -685,7 +686,9 @@ static int run_command(char *cmd)
             printf("sh: %s: command not found\n", argv[0]);
         else if (!bg) {
             int status = 0;
+            sys_setfg((int)pid);
             sys_waitpid((int)pid, &status);
+            sys_setfg(0);
         }
     }
 done:

@@ -25,6 +25,7 @@
 
 #define TERM_MAX_COLS 256
 #define TERM_MAX_ROWS 64
+#define TERM_HIST_LINES 512 /* scrollback ring lines retained */
 #define TERM_OUT_CHUNK 512
 #define AXTERM_MAX_FD 32 /* must match kernel MAX_FD (kernel/vfs.h) */
 
@@ -47,8 +48,32 @@ struct term_state {
     int esc; /* 0=text, 1=after ESC, 2=CSI, 3=OSC, 4=charset, 5=OSC ESC */
     int nparams;
     int params[8];
+    int dirty_first; /* first changed row since last render, -1 = none */
+    int dirty_last;
     char cells[TERM_MAX_ROWS][TERM_MAX_COLS];
+    /* Scrollback: scrolled-off lines in a ring; scroll_off counts
+       lines the view is backed up from the live bottom (0 = live). */
+    char hist[TERM_HIST_LINES][TERM_MAX_COLS];
+    int hist_head;  /* next ring slot to write */
+    int hist_count; /* lines currently retained (<= TERM_HIST_LINES) */
+    int scroll_off;
 };
+
+static void term_mark(struct term_state *t, int row)
+{
+    if (row < 0 || row >= t->rows)
+        return;
+    if (t->dirty_first < 0 || row < t->dirty_first)
+        t->dirty_first = row;
+    if (row > t->dirty_last)
+        t->dirty_last = row;
+}
+
+static void term_mark_all(struct term_state *t)
+{
+    t->dirty_first = 0;
+    t->dirty_last = t->rows - 1;
+}
 
 struct shell_session {
     long pid;
@@ -85,6 +110,7 @@ static void term_clear(struct term_state *t)
     t->saved_cy = 0;
     t->esc = 0;
     t->nparams = 0;
+    term_mark_all(t);
 }
 
 static void term_init(struct term_state *t, int cols, int rows)
@@ -100,6 +126,9 @@ static void term_init(struct term_state *t, int cols, int rows)
         rows = TERM_MAX_ROWS;
     t->cols = cols;
     t->rows = rows;
+    t->hist_head = 0;
+    t->hist_count = 0;
+    t->scroll_off = 0;
     for (r = 0; r < TERM_MAX_ROWS; r++)
         for (c = 0; c < TERM_MAX_COLS; c++)
             t->cells[r][c] = ' ';
@@ -111,11 +140,25 @@ static void term_scroll(struct term_state *t)
     int r, c;
     if (t->rows <= 1)
         return;
+    /* Push the top line into scrollback before shifting it away. */
+    for (c = 0; c < t->cols; c++)
+        t->hist[t->hist_head][c] = t->cells[0][c];
+    t->hist_head = (t->hist_head + 1) % TERM_HIST_LINES;
+    if (t->hist_count < TERM_HIST_LINES)
+        t->hist_count++;
+    if (t->scroll_off > 0)
+    {
+        /* Keep the view anchored to the same absolute lines. */
+        t->scroll_off++;
+        if (t->scroll_off > t->hist_count)
+            t->scroll_off = t->hist_count;
+    }
     for (r = 0; r + 1 < t->rows; r++)
         for (c = 0; c < t->cols; c++)
             t->cells[r][c] = t->cells[r + 1][c];
     for (c = 0; c < t->cols; c++)
         t->cells[t->rows - 1][c] = ' ';
+    term_mark_all(t);
 }
 
 static void term_line_feed(struct term_state *t)
@@ -135,6 +178,7 @@ static void term_put(struct term_state *t, char ch)
     if (t->cx < 0 || t->cx >= t->cols)
         term_clamp_cursor(t);
     t->cells[t->cy][t->cx] = ch;
+    term_mark(t, t->cy);
     t->cx++;
     if (t->cx >= t->cols)
     {
@@ -171,6 +215,7 @@ static void term_erase_line(struct term_state *t, int mode)
         for (c = t->cx; c < t->cols; c++)
             t->cells[t->cy][c] = ' ';
     }
+    term_mark(t, t->cy);
 }
 
 static void term_erase_display(struct term_state *t, int mode)
@@ -198,6 +243,7 @@ static void term_erase_display(struct term_state *t, int mode)
             for (c = 0; c < t->cols; c++)
                 t->cells[r][c] = ' ';
     }
+    term_mark_all(t);
 }
 
 static void term_handle_csi(struct term_state *t, char final)
@@ -483,18 +529,59 @@ static void term_status(struct term_state *t, const char *s)
     term_feed(t, "\n", 1);
 }
 
+/* Absolute line lookup over history+live buffer (0 = oldest retained). */
+static const char *term_line_at(struct term_state *t, int absln)
+{
+    if (absln < t->hist_count)
+    {
+        int slot = t->hist_head - t->hist_count + absln;
+        slot %= TERM_HIST_LINES;
+        if (slot < 0)
+            slot += TERM_HIST_LINES;
+        return t->hist[slot];
+    }
+    int r = absln - t->hist_count;
+    if (r < 0)
+        r = 0;
+    if (r > t->rows - 1)
+        r = t->rows - 1;
+    return t->cells[r];
+}
+
+/* Move the view by delta lines (+ = toward older lines). */
+static void term_view_scroll(struct term_state *t, int delta)
+{
+    int noff = t->scroll_off + delta;
+    if (noff < 0)
+        noff = 0;
+    if (noff > t->hist_count)
+        noff = t->hist_count;
+    if (noff == t->scroll_off)
+        return;
+    t->scroll_off = noff;
+    term_mark_all(t);
+}
+
 static void term_draw(struct axgui_fb *fb, struct term_state *t, int x0,
-                      int y0)
+                      int y0, int r0, int r1)
 {
     int r;
     if (!fb || !fb->px || !t)
         return;
-    for (r = 0; r < t->rows; r++)
+    if (r0 < 0)
+        r0 = 0;
+    if (r1 > t->rows - 1)
+        r1 = t->rows - 1;
     {
-        axgui_text_cell(fb, t->cells[r], t->cols, x0,
-                        y0 + r * FONT_HEIGHT, C_FG, C_BG);
+        int base = t->hist_count - t->scroll_off;
+        for (r = r0; r <= r1; r++)
+        {
+            axgui_text_cell(fb, (char *)term_line_at(t, base + r), t->cols, x0,
+                            y0 + r * FONT_HEIGHT, C_FG, C_BG);
+        }
     }
-    if (t->cx >= 0 && t->cx < t->cols && t->cy >= 0 && t->cy < t->rows)
+    if (t->scroll_off == 0 && t->cx >= 0 && t->cx < t->cols &&
+        t->cy >= r0 && t->cy <= r1)
     {
         axgui_fill(fb, x0 + t->cx * FONT_WIDTH, y0 + t->cy * FONT_HEIGHT,
                    FONT_WIDTH, FONT_HEIGHT, C_ACCENT);
@@ -844,28 +931,129 @@ static int axterm_axw_event_handler(struct axw_display *d,
         if (nargs < 2)
             return 0;
         uint32_t kc = args[1];
+        if (kc == AXINPUT_KEY_PGUP)
+        {
+            term_view_scroll(&g_term, g_term.rows - 1);
+            g_need_render = 1;
+            return 0;
+        }
+        if (kc == AXINPUT_KEY_PGDN)
+        {
+            term_view_scroll(&g_term, -(g_term.rows - 1));
+            g_need_render = 1;
+            return 0;
+        }
         char seq[4];
         int n = term_key_bytes(kc, seq);
         if (n > 0 && g_shell_in >= 0)
             write_all(g_shell_in, seq, (size_t)n);
         return 0;
     }
+    if (opcode == AXW_POINTER_AXIS)
+    {
+        if (nargs >= 3)
+        {
+            int32_t steps = (int32_t)args[2];
+            if (steps != 0)
+            {
+                term_view_scroll(&g_term, 3 * steps);
+                g_need_render = 1;
+            }
+        }
+        return 0;
+    }
     if (opcode == AXW_POINTER_BUTTON || opcode == AXW_POINTER_MOTION)
     {
-        /* Terminal doesn't use mouse input. */
+        /* Terminal doesn't use mouse buttons/motion. */
         return 0;
     }
     return 0;
 }
 
+static int g_prev_cx = -1;
+static int g_prev_cy = -1;
+static int g_rendered_once = 0;
+
+/* Scrollbar thumb/track at the right edge of the text area. */
+static void axterm_draw_scrollbar(void)
+{
+    int track_x, track_y = 28, track_h, thumb_h, thumb_y;
+    if (g_term.hist_count <= 0)
+        return;
+    track_x = (int)g_fb.w - 6;
+    track_h = g_term.rows * FONT_HEIGHT;
+    axgui_fill(&g_fb, track_x, track_y, 4, track_h, C_BAR);
+    thumb_h = (track_h * g_term.rows) / (g_term.hist_count + g_term.rows);
+    if (thumb_h < 10)
+        thumb_h = 10;
+    if (thumb_h > track_h)
+        thumb_h = track_h;
+    thumb_y = track_y + (track_h - thumb_h) *
+                          (g_term.hist_count - g_term.scroll_off) /
+                          g_term.hist_count;
+    axgui_fill(&g_fb, track_x, thumb_y, 4, thumb_h, C_ACCENT);
+}
+
 static void axterm_render_frame(void)
 {
-    axgui_fill(&g_fb, 0, 0, (int)g_fb.w, (int)g_fb.h, C_BG);
-    axgui_fill(&g_fb, 0, 0, (int)g_fb.w, 24, C_BAR);
-    axgui_text(&g_fb, "axterm - /bin/sh", 8, 4, C_FG, C_BAR);
-    term_draw(&g_fb, &g_term, 8, 28);
-    axw_surface_damage(g_surf, 0, 0, g_fb.w, g_fb.h);
-    axw_surface_commit(g_surf);
+    int have_dirty = g_term.dirty_first >= 0;
+    int cursor_moved = (g_prev_cx != g_term.cx || g_prev_cy != g_term.cy);
+
+    if (g_rendered_once && (have_dirty || cursor_moved))
+    {
+        /* Partial update: repaint only changed rows (plus the rows the
+           cursor moved between) and damage only that pixel rect. */
+        int first = g_term.rows - 1;
+        int last = 0;
+        if (have_dirty)
+        {
+            first = g_term.dirty_first;
+            last = g_term.dirty_last;
+        }
+        if (g_prev_cy >= 0)
+        {
+            if (g_prev_cy < first)
+                first = g_prev_cy;
+            if (g_prev_cy > last)
+                last = g_prev_cy;
+        }
+        if (g_term.cy < first)
+            first = g_term.cy;
+        if (g_term.cy > last)
+            last = g_term.cy;
+        if (first < 0)
+            first = 0;
+        if (last > g_term.rows - 1)
+            last = g_term.rows - 1;
+        term_draw(&g_fb, &g_term, 8, 28, first, last);
+        axterm_draw_scrollbar();
+        {
+            int dmg_w = g_term.hist_count > 0 ? (int)g_fb.w - 10
+                                              : g_term.cols * FONT_WIDTH;
+            axw_surface_damage(g_surf, 8, 28 + first * FONT_HEIGHT, dmg_w,
+                               (last - first + 1) * FONT_HEIGHT);
+        }
+        axw_surface_commit(g_surf);
+    }
+    else if (g_rendered_once)
+    {
+        /* Nothing changed since the last frame. */
+    }
+    else
+    {
+        axgui_fill(&g_fb, 0, 0, (int)g_fb.w, (int)g_fb.h, C_BG);
+        axgui_fill(&g_fb, 0, 0, (int)g_fb.w, 24, C_BAR);
+        axgui_text(&g_fb, "axterm - /bin/sh", 8, 4, C_FG, C_BAR);
+        term_draw(&g_fb, &g_term, 8, 28, 0, g_term.rows - 1);
+        axterm_draw_scrollbar();
+        axw_surface_damage(g_surf, 0, 0, g_fb.w, g_fb.h);
+        axw_surface_commit(g_surf);
+        g_rendered_once = 1;
+    }
+    g_term.dirty_first = -1;
+    g_term.dirty_last = -1;
+    g_prev_cx = g_term.cx;
+    g_prev_cy = g_term.cy;
 }
 
 static int run_axw_client(const char *initial_cmd, int uid, int gid)
