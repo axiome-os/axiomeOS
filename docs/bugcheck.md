@@ -56,7 +56,18 @@ Stack traces are symbolized from a build-time generated table
 `BUG_ON(c)` is fatal. WARN-only by design — escalating is the caller's
 decision.
 
-`bugtest=panic`, `bugtest=div0` or `bugtest=warn` on the kernel command line
+## Watchdog + hung-task detector (warn-only by default)
+
+A kernel thread checks the main-loop heartbeat, per-CPU timer-tick
+progress, and threads blocked in uninterruptible kernel waits
+(`mutex`, kernel-suspend) past `hungtask.timeout` (default 120 s).
+Detections print `WARNING:` lines with stack traces; `watchdog=`,
+`watchdog.timeout=`, `hungtask.timeout=` tune them, and
+`watchdog.panic=1` / `hungtask.panic=1` opt into bugcheck escalation.
+Counters and per-thread blocked state are in `/proc/watchdog` and
+`/proc/<pid>/status` (`BlockedOn`/`BlockedForSec`).
+
+`bugtest=panic`, `bugtest=div0`, `bugtest=warn` or `bugtest=hung` on the kernel command line
 (`config/axboot.cfg`) spawns a thread that deliberately faults a few
 seconds after boot — `panic` exercises `bugcheck_fatal`, `div0`
 exercises the kernel-exception path (vector 0). Verified in QEMU for
