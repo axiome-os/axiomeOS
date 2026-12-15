@@ -1827,8 +1827,19 @@ static int axw_axmui_event_handler(struct axw_display *d,
         /* Convert surface-local coords back to window-local (surface is at 0,0)
            but subtract frame offset if compositor adds decorations. For now
            surface coords == content coords. */
-        axmui_handle_mouse(win, x, y, btn, &g_axw_prev_btn);
-        win->needs_render = 1;
+        {
+            axmui_view_t *prev_hover = win->hovered;
+            axmui_view_t *prev_active = win->active;
+            uint32_t prev_btn = g_axw_prev_btn;
+            axmui_handle_mouse(win, x, y, btn, &g_axw_prev_btn);
+            /* Full re-render (layout + paint of the whole window) only
+               when visual state actually changed; plain motion across a
+               static area must not cost a frame — that was the laggy
+               cursor on fullscreen login/OOBE screens. */
+            if (win->hovered != prev_hover || win->active != prev_active ||
+                g_axw_prev_btn != prev_btn)
+                win->needs_render = 1;
+        }
         return 0;
     }
     if(opcode == AXW_KEYBOARD_KEY)

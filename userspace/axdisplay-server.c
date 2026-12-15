@@ -85,6 +85,50 @@ static int drm_gem_create(uint32_t size, uint32_t *handle)
     return 0;
 }
 
+/* Frame damage accumulated during render_frame_simple (screen coords),
+   presented via DRM_DIRTYFB so the kernel copies only damaged rows
+   instead of the whole scanout on every cursor move / keystroke. */
+static int g_dmg_valid = 0;
+static int32_t g_dmg_x0, g_dmg_y0, g_dmg_x1, g_dmg_y1;
+
+static void dmg_reset(void)
+{
+    g_dmg_valid = 0;
+    g_dmg_x0 = g_dmg_y0 = 0;
+    g_dmg_x1 = g_dmg_y1 = 0;
+}
+
+static void dmg_add(int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (w <= 0 || h <= 0)
+        return;
+    if (!g_dmg_valid)
+    {
+        g_dmg_x0 = x;
+        g_dmg_y0 = y;
+        g_dmg_x1 = x + w;
+        g_dmg_y1 = y + h;
+        g_dmg_valid = 1;
+        return;
+    }
+    if (x < g_dmg_x0) g_dmg_x0 = x;
+    if (y < g_dmg_y0) g_dmg_y0 = y;
+    if (x + w > g_dmg_x1) g_dmg_x1 = x + w;
+    if (y + h > g_dmg_y1) g_dmg_y1 = y + h;
+}
+
+static int drm_dirtyfb(uint32_t fb_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    struct drm_mode_dirtyfb df;
+    memset(&df, 0, sizeof(df));
+    df.fb_id = fb_id;
+    df.x = x;
+    df.y = y;
+    df.w = w;
+    df.h = h;
+    return ioctl(drm_fd, DRM_IOCTL_DIRTYFB, &df) < 0 ? -1 : 0;
+}
+
 static int drm_page_flip(uint32_t crtc_id, uint32_t fb_id, uint32_t flags)
 {
     struct drm_mode_page_flip pf;
@@ -688,8 +732,19 @@ static void handle_set_title(uint32_t sender_id, const uint32_t *args, int nargs
 {
     struct surface *s = surface_find(sender_id);
     int i, o = 0;
-    if (!s || nargs < 1)
+    if (nargs < 1)
         return;
+    if (!s)
+    {
+        /* Title may arrive before first attach (axmui declares it right
+           after create_surface): allocate now instead of dropping it —
+           dropping left axinfo titled "Window". */
+        long hint = (long)((sender_id >> 16) & 0x7FFFu);
+        s = surface_alloc(sender_id, hint > 0 ? hint : -1);
+        if (!s)
+            return;
+        apply_pending_title(s);
+    }
     for (i = 1; i < nargs && o < (int)sizeof(s->title) - 1; i++)
     {
         uint32_t w = args[i];
@@ -1061,7 +1116,10 @@ static void blit_dirty_surface(struct surface *s)
         if (dest_x + dw > (int32_t)scanout.w) dw = (int32_t)scanout.w - dest_x;
         if (dest_y + dh > (int32_t)scanout.h) dh = (int32_t)scanout.h - dest_y;
         if (dw > 0 && dh > 0)
+        {
             blit_buffer_to_fb(&scanout, b, dest_x, dest_y, dx, dy, dw, dh);
+            dmg_add(dest_x, dest_y, dw, dh);
+        }
     }
     s->dirty = 0;
     s->dirty_w = 0;
@@ -1073,16 +1131,38 @@ static void blit_dirty_surface(struct surface *s)
    frame-dirty/overlapped surfaces (see render_frame dispatch). */
 static void render_frame_simple(void)
 {
+    int fs_top = fullscreen_top();
+    dmg_reset();
+    if (g_cursor_save_ok)
+        dmg_add(g_cursor_save_x, g_cursor_save_y, CURS_W, CURS_H);
     cursor_restore(&scanout);
     for (int i = 0; i < MAX_SURFACES; i++)
     {
         struct surface *s = &g_surfaces[i];
         if (!s->used || s->dead || !s->dirty || s->frame_dirty)
             continue;
+        /* Under a fullscreen surface only it is visible: blitting
+           hidden surfaces would paint over the fullscreen content. */
+        if (fs_top >= 0 && i != fs_top)
+            continue;
         blit_dirty_surface(s);
     }
     cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
     draw_cursor(&scanout, g_cursor_x, g_cursor_y);
+    dmg_add(g_cursor_x, g_cursor_y, CURS_W, CURS_H);
+    /* Present only damaged rows when we tracked any; full flip is the
+       fallback (and the only option after a full composite above). */
+    if (g_dmg_valid)
+    {
+        int32_t x0 = g_dmg_x0 < 0 ? 0 : g_dmg_x0;
+        int32_t y0 = g_dmg_y0 < 0 ? 0 : g_dmg_y0;
+        int32_t x1 = g_dmg_x1 > (int32_t)scanout_w ? (int32_t)scanout_w : g_dmg_x1;
+        int32_t y1 = g_dmg_y1 > (int32_t)scanout_h ? (int32_t)scanout_h : g_dmg_y1;
+        if (x1 > x0 && y1 > y0 &&
+            drm_dirtyfb(scanout_handle, (uint32_t)x0, (uint32_t)y0,
+                        (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)) == 0)
+            return;
+    }
     drm_page_flip(crtc_id, scanout_handle, 0);
 }
 
@@ -1091,7 +1171,10 @@ static void render_frame(void)
     int fs_top = fullscreen_top();
     if (!g_full_render)
     {
-        int need_full = (fs_top >= 0) ? 1 : 0;
+        /* Fullscreen surfaces take the simple path too (damage blits
+           at their origin, others skipped): forcing full composite +
+           full flip per mouse move was the login/OOBE cursor lag. */
+        int need_full = 0;
         for (int i = 0; i < MAX_SURFACES && !need_full; i++)
         {
             struct surface *s = &g_surfaces[i];
