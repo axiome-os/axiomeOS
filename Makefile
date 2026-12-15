@@ -427,7 +427,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/bugcheck_format_test \
 	$(BUILD_DIR)/tests/fault_classify_test \
 	$(BUILD_DIR)/tests/kallsyms_test \
-	$(BUILD_DIR)/tests/oom_policy_test
+	$(BUILD_DIR)/tests/oom_policy_test \
+	$(BUILD_DIR)/tests/lockdep_graph_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -696,5 +697,9 @@ $(BUILD_DIR)/tests/kallsyms_test: tests/kallsyms_test.c kernel/bugcheck/kallsyms
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
 
 $(BUILD_DIR)/tests/oom_policy_test: tests/oom_policy_test.c kernel/oom_policy.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
+
+$(BUILD_DIR)/tests/lockdep_graph_test: tests/lockdep_graph_test.c kernel/lockdep_graph.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<

@@ -96,6 +96,18 @@ kernel-owned/addressless errors bugcheck as
 PCIe AER and ACPI CPER/BERT parsing are not implemented (no AER-capable
 device path exists yet).
 
+## Lockdebug-lite (`debug=1`)
+
+Active only when `debug=1`. Spinlock acquisitions are recorded in a
+bounded registry (owner thread + held-since stamps live in the
+registry, keeping `spinlock_t` at its load-bearing 4-byte size).
+Nesting edges feed a lock-order graph checked for cycles on every
+acquisition (`lockdep-lite: circular lock ordering`), the watchdog
+warns about locks held over 5 s, and hung-task reports walk mutex
+owner chains to print wait cycles. This is deliberately not full
+lockdep: no lock classes, no proofs, 64-lock/64-thread tables.
+`bugtest=lockcycle` and `bugtest=hung` exercise both detectors.
+
 ## What bugcheck may not use
 
 No heap, no PMM, no scheduler, no mutexes/spinlocks, no VFS, no
