@@ -1638,21 +1638,26 @@ static int axmui_window_attach_axw(axmui_window_t *win,
     win->disp = disp;
     win->comp = comp;
     win->shm = shm;
-    win->shmid = shm_create((size_t)w * h * 4);
-    if(win->shmid <= 0) return -1;
-    win->buf_map = (uint8_t *)shm_attach(win->shmid);
-    if(!win->buf_map) { shm_destroy(win->shmid); return -1; }
-    win->buf = axw_shm_create_pool(shm, win->shmid, (uint32_t)w, (uint32_t)h,
-                                   AXW_FORMAT_XRGB8888);
-    if(!win->buf) { shm_destroy(win->shmid); return -1; }
+    /* Surface first, and declare title/fullscreen BEFORE the first
+       buffer attach: the server allocates the surface on
+       SET_FULLSCREEN and answers CONFIGURE with the scanout size, so
+       the very first composited frame is already fullscreen instead
+       of a small decorated window that later jumps to full screen. */
     win->surf = axw_compositor_create_surface(comp);
-    if(!win->surf) { shm_destroy(win->shmid); return -1; }
-    axw_surface_attach(win->surf, win->buf, 0, 0);
+    if(!win->surf) return -1;
+    win->surf_id = axw_surface_id(win->surf);
     if (win->title[0])
         axw_surface_set_title(win->surf, win->title);
     if (win->want_fullscreen)
         axw_surface_set_fullscreen(win->surf, 1);
-    win->surf_id = axw_surface_id(win->surf);
+    win->shmid = shm_create((size_t)w * h * 4);
+    if(win->shmid <= 0) { axw_surface_destroy(win->surf); win->surf = 0; return -1; }
+    win->buf_map = (uint8_t *)shm_attach(win->shmid);
+    if(!win->buf_map) { shm_destroy(win->shmid); axw_surface_destroy(win->surf); win->surf = 0; return -1; }
+    win->buf = axw_shm_create_pool(shm, win->shmid, (uint32_t)w, (uint32_t)h,
+                                   AXW_FORMAT_XRGB8888);
+    if(!win->buf) { shm_destroy(win->shmid); axw_surface_destroy(win->surf); win->surf = 0; return -1; }
+    axw_surface_attach(win->surf, win->buf, 0, 0);
 
     win->fb.fd = -1;
     win->fb.w = (uint32_t)w;

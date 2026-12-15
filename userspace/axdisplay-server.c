@@ -170,13 +170,18 @@ static int g_resize_edge = 0;
 static int g_resize_start_x, g_resize_start_y;
 static int32_t g_resize_orig_x, g_resize_orig_y;
 static uint32_t g_resize_orig_w, g_resize_orig_h;
+static uint32_t g_resize_sent_w, g_resize_sent_h; /* last CONFIGURE sent */
 
 /* ---- render flag: set by protocol handlers, cleared after render ---- */
 static int g_need_render = 0;
 
-/* Title handed to spawn_client_now, applied to the next surface created
-   by that client (the client may later override it via SET_TITLE). */
+/* Title handed to spawn_client_now, applied only to the surface whose
+   owner pid matches the spawned pid (the client may later override it
+   via SET_TITLE). Pid matching matters: panel/session spawns interleave
+   at boot, and an unmatched pending title landed on whatever surface
+   attached next (login windows titled "Terminal"). */
 static char g_pending_title[48];
+static long g_pending_title_pid = -1;
 
 /* ---- spawn tracking: prevent auto-spawn storm while a process starts up ---- */
 static int g_spawn_pending = 0;     /* 1 = a spawn is in flight, awaiting attach */
@@ -509,6 +514,19 @@ static void handle_create_pool(uint32_t sender_id, const uint32_t *args, int nar
         return;
 }
 
+/* Apply the spawn title iff this surface's owner is the spawned pid. */
+static void apply_pending_title(struct surface *s)
+{
+    long hint = (long)((s->id >> 16) & 0x7FFFu);
+    if (g_pending_title[0] && g_pending_title_pid == hint && hint > 0)
+    {
+        strncpy(s->title, g_pending_title, sizeof(s->title) - 1);
+        s->title[sizeof(s->title) - 1] = 0;
+        g_pending_title[0] = 0;
+        g_pending_title_pid = -1;
+    }
+}
+
 static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
 {
     if (nargs < 3)
@@ -535,12 +553,7 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
             long hint = (long)((surface_id >> 16) & 0x7FFFu);
             s->pid = hint > 0 ? hint : -1;
         }
-        if (g_pending_title[0])
-        {
-            strncpy(s->title, g_pending_title, sizeof(s->title) - 1);
-            s->title[sizeof(s->title) - 1] = 0;
-            g_pending_title[0] = 0;
-        }
+        apply_pending_title(s);
     }
     struct buffer *b = buffer_find(buffer_id);
     if (!b)
@@ -554,17 +567,28 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
         s->x = x;
         s->y = y;
     }
-    /* Keep windows below the topbar so the title bar stays accessible. */
-    if (s->y < TOPBAR) s->y = TOPBAR;
-    if (s->x < 0) s->x = 0;
-    if ((int)(s->x + s->w + FRAME_X * 2) > (int)scanout.w - 8)
-        s->x = (int)scanout.w - 8 - (int)(s->w + FRAME_X * 2);
-    if (s->x < 0) s->x = 0;
-    if ((int)(s->y + FRAME_TOP + s->h + FRAME_BOT) > (int)scanout.h - 8)
-        s->y = (int)scanout.h - 8 - (int)(FRAME_TOP + s->h + FRAME_BOT);
-    if (s->y < TOPBAR) s->y = TOPBAR;
+    /* Keep decorated windows below the topbar so the title bar stays
+       accessible. Fullscreen/panel surfaces pin to (0,0) instead:
+       clamping them here left a desktop-colored strip at the top of
+       fullscreen surfaces and offset their mouse coordinates by 24px. */
+    if (!s->fullscreen && !s->panel)
+    {
+        if (s->y < TOPBAR) s->y = TOPBAR;
+        if (s->x < 0) s->x = 0;
+        if ((int)(s->x + s->w + FRAME_X * 2) > (int)scanout.w - 8)
+            s->x = (int)scanout.w - 8 - (int)(s->w + FRAME_X * 2);
+        if (s->x < 0) s->x = 0;
+        if ((int)(s->y + FRAME_TOP + s->h + FRAME_BOT) > (int)scanout.h - 8)
+            s->y = (int)scanout.h - 8 - (int)(FRAME_TOP + s->h + FRAME_BOT);
+        if (s->y < TOPBAR) s->y = TOPBAR;
+    }
     s->w = b->width;
     s->h = b->height;
+    if (s->fullscreen)
+    {
+        s->x = 0;
+        s->y = 0;
+    }
     if (s->panel)
     {
         /* Panel stays pinned to the top strip; raise it so its menu
@@ -737,8 +761,19 @@ static void handle_set_fullscreen(uint32_t sender_id, const uint32_t *args,
     struct surface *s = surface_find(sender_id);
     int on;
     uint32_t cargs[3];
-    if (!s || nargs < 2)
+    if (nargs < 2)
         return;
+    if (!s)
+    {
+        /* Clients may request fullscreen before first attach (axmui
+           does): allocate now so the surface is never composited in
+           its small decorated initial buffer. */
+        long hint = (long)((sender_id >> 16) & 0x7FFFu);
+        s = surface_alloc(sender_id, hint > 0 ? hint : -1);
+        if (!s)
+            return;
+        apply_pending_title(s);
+    }
     on = args[1] != 0;
     s->fullscreen = on;
     if (on)
@@ -1163,10 +1198,14 @@ static int spawn_client_now(const char *title, const char *prog,
             strcmp(prog, "axpanel") != 0)
             return 0;
     }
+    /* /bin/ prefix: bare names make spawn_cmd log a failed read of
+       "/<prog>" before finding /Binaries/<prog> (extra latency). */
     if (uid >= 0 && gid >= 0 && strcmp(prog, "axterm") == 0)
-        r = snprintf(cmd, sizeof(cmd), "%s --user %ld %ld", prog, uid, gid);
-    else
+        r = snprintf(cmd, sizeof(cmd), "/bin/%s --user %ld %ld", prog, uid, gid);
+    else if (prog[0] == '/')
         r = snprintf(cmd, sizeof(cmd), "%s", prog);
+    else
+        r = snprintf(cmd, sizeof(cmd), "/bin/%s", prog);
     if (r < 0 || (size_t)r >= sizeof(cmd))
         return 0;
     if (initial && initial[0])
@@ -1191,6 +1230,7 @@ static int spawn_client_now(const char *title, const char *prog,
     {
         strncpy(g_pending_title, title, sizeof(g_pending_title) - 1);
         g_pending_title[sizeof(g_pending_title) - 1] = 0;
+        g_pending_title_pid = pid;
     }
     return 1;
 }
@@ -1482,6 +1522,8 @@ static int handle_click(int x, int y, long now)
             g_resize_orig_y = s->y;
             g_resize_orig_w = s->w;
             g_resize_orig_h = s->h;
+            g_resize_sent_w = s->w;
+            g_resize_sent_h = s->h;
             return 1;
         }
     }
@@ -1817,11 +1859,24 @@ int main(int argc, char **argv)
                                     w->x = nx;
                                     w->frame_dirty = 1;
                                     g_need_render = 1;
+                                    /* Throttle CONFIGURE during the drag:
+                                       each one makes the client realloc a
+                                       multi-MB shm buffer. Send at most
+                                       every 16px step; release sends final. */
                                     {
-                                        uint32_t cargs[3] = { w->id, (uint32_t)nw,
-                                                              (uint32_t)nh };
-                                        axw_send_event(w->id, AXW_SURFACE_CONFIGURE,
-                                                       cargs, 3);
+                                        int dw = (int)nw - (int)g_resize_sent_w;
+                                        int dh = (int)nh - (int)g_resize_sent_h;
+                                        if (dw < 0) dw = -dw;
+                                        if (dh < 0) dh = -dh;
+                                        if (dw >= 16 || dh >= 16)
+                                        {
+                                            uint32_t cargs[3] = { w->id, (uint32_t)nw,
+                                                                  (uint32_t)nh };
+                                            axw_send_event(w->id, AXW_SURFACE_CONFIGURE,
+                                                           cargs, 3);
+                                            g_resize_sent_w = (uint32_t)nw;
+                                            g_resize_sent_h = (uint32_t)nh;
+                                        }
                                     }
                                 }
                             }
@@ -1855,7 +1910,18 @@ int main(int argc, char **argv)
                         }
                     }
                     if (!(g_cursor_btn & AXINPUT_BTN_LEFT) && g_resize_idx >= 0)
+                    {
+                        struct surface *w = &g_surfaces[g_resize_idx];
+                        if (w->used &&
+                            (w->w != g_resize_sent_w || w->h != g_resize_sent_h))
+                        {
+                            uint32_t cargs[3] = { w->id, w->w, w->h };
+                            axw_send_event(w->id, AXW_SURFACE_CONFIGURE, cargs, 3);
+                            g_resize_sent_w = w->w;
+                            g_resize_sent_h = w->h;
+                        }
                         g_resize_idx = -1;
+                    }
                 }
                 else if (ev[i].type == AXINPUT_TYPE_KEY)
                 {
