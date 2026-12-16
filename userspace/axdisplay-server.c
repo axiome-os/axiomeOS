@@ -1485,8 +1485,8 @@ static int g_spawn_fails = 0;
 static int spawn_client_now(const char *title, const char *prog,
                             const char *initial, long uid, long gid)
 {
-    char cmd[256];
     int r;
+    long pid;
     /* Pre-auth (OOBE/login on screen) only the login/setup programs may
        run: a menu terminal here would bypass authentication entirely. */
     if (g_sess_kind == SESS_OOBE || g_sess_kind == SESS_LOGIN)
@@ -1495,24 +1495,39 @@ static int spawn_client_now(const char *title, const char *prog,
             strcmp(prog, "axpanel") != 0)
             return 0;
     }
-    /* /bin/ prefix: bare names make spawn_cmd log a failed read of
+    /* argv-vector spawn: prog/initial are requester-controlled
+       strings; building a command line for sys_spawn_cmd split them
+       on spaces (flag injection via initial, truncated -c payloads).
+       /bin/ prefix: bare names make the search log a failed read of
        "/<prog>" before finding /Binaries/<prog> (extra latency). */
-    if (uid >= 0 && gid >= 0 && strcmp(prog, "axterm") == 0)
-        r = snprintf(cmd, sizeof(cmd), "/bin/%s --user %ld %ld", prog, uid, gid);
-    else if (prog[0] == '/')
-        r = snprintf(cmd, sizeof(cmd), "%s", prog);
-    else
-        r = snprintf(cmd, sizeof(cmd), "/bin/%s", prog);
-    if (r < 0 || (size_t)r >= sizeof(cmd))
-        return 0;
-    if (initial && initial[0])
     {
-        int r2 = snprintf(cmd + r, sizeof(cmd) - (size_t)r, " %s", initial);
-        if (r2 < 0 || (size_t)(r + r2) >= sizeof(cmd))
+        char path[256];
+        if (prog[0] == '/')
+            r = snprintf(path, sizeof(path), "%s", prog);
+        else
+            r = snprintf(path, sizeof(path), "/bin/%s", prog);
+        if (r < 0 || (size_t)r >= sizeof(path))
             return 0;
-        r += r2;
+        char uidbuf[24], gidbuf[24];
+        char *argv[8];
+        int argc = 0;
+        argv[argc++] = path;
+        if (uid >= 0 && gid >= 0 && strcmp(prog, "axterm") == 0)
+        {
+            snprintf(uidbuf, sizeof(uidbuf), "%ld", uid);
+            snprintf(gidbuf, sizeof(gidbuf), "%ld", gid);
+            argv[argc++] = "--user";
+            argv[argc++] = uidbuf;
+            argv[argc++] = gidbuf;
+        }
+        if (initial && initial[0])
+        {
+            argv[argc++] = "-c";
+            argv[argc++] = (char *)initial;
+        }
+        argv[argc] = 0;
+        pid = sys_spawnve(path, argv, 0);
     }
-    long pid = sys_spawn_cmd(cmd, (size_t)r);
     if (pid < 0)
     {
         g_spawn_fails++;

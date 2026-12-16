@@ -81,7 +81,6 @@ static int menu_height(void)
    written by axlogin), optionally running `initial` via -c. */
 static void spawn_terminal(const char *initial)
 {
-    char cmd[256];
     long uid = -1, gid = -1;
     int fd = open("/var/run/gui-session", 0);
     if (fd >= 0)
@@ -103,33 +102,43 @@ static void spawn_terminal(const char *initial)
             }
         }
     }
-    if (uid >= 0)
+    /* argv-vector spawn (no string splitting): the -c payload stays
+       a single argument however many spaces it contains, and a
+       crafted session value cannot inject extra axterm flags. */
     {
+        char uidbuf[24], gidbuf[24];
+        char *argv[8];
+        int argc = 0;
+        argv[argc++] = "/bin/axterm";
+        if (uid >= 0)
+        {
+            snprintf(uidbuf, sizeof(uidbuf), "%ld", uid);
+            snprintf(gidbuf, sizeof(gidbuf), "%ld", gid);
+            argv[argc++] = "--user";
+            argv[argc++] = uidbuf;
+            argv[argc++] = gidbuf;
+        }
         if (initial && initial[0])
-            snprintf(cmd, sizeof(cmd), "/bin/axterm --user %ld %ld -c %s",
-                     uid, gid, initial);
-        else
-            snprintf(cmd, sizeof(cmd), "/bin/axterm --user %ld %ld", uid, gid);
+        {
+            argv[argc++] = "-c";
+            argv[argc++] = (char *)initial;
+        }
+        argv[argc] = 0;
+        sys_spawnve("/bin/axterm", argv, 0);
     }
-    else if (initial && initial[0])
-    {
-        snprintf(cmd, sizeof(cmd), "/bin/axterm -c %s", initial);
-    }
-    else
-    {
-        snprintf(cmd, sizeof(cmd), "/bin/axterm");
-    }
-    sys_spawn_cmd(cmd, strlen(cmd));
 }
 
 static void spawn_prog(const char *prog)
 {
-    char cmd[128];
+    char path[128];
     if (prog[0] == '/')
-        snprintf(cmd, sizeof(cmd), "%s", prog);
+        snprintf(path, sizeof(path), "%s", prog);
     else
-        snprintf(cmd, sizeof(cmd), "/bin/%s", prog);
-    sys_spawn_cmd(cmd, strlen(cmd));
+        snprintf(path, sizeof(path), "/bin/%s", prog);
+    char *argv[2];
+    argv[0] = path;
+    argv[1] = 0;
+    sys_spawnve(path, argv, 0);
 }
 
 static void panel_paint(void);
