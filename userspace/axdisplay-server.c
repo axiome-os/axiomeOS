@@ -631,6 +631,10 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     if (nargs < 3)
         return;
     uint32_t surface_id = args[0];
+    /* Attach acts on the sender's own surface only (the kernel now
+       authenticates sender_id's pid; args[0] is client-controlled). */
+    if (surface_id != sender_id)
+        return;
     uint32_t buffer_id = args[1];
     uint32_t pos = args[2];
     int32_t x = (int32_t)(pos & 0xFFFFu);
