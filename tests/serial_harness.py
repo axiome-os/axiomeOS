@@ -54,18 +54,25 @@ class Term:
         return self.buf[mark:].decode("utf-8", "replace")
 
 
+_done_counter = 0
+
+
 def run_cmd(term, cmd, wait=12.0):
+    # Append a unique sentinel echo: the shell executes queued lines
+    # strictly in order, so the sentinel appears only after `cmd` has
+    # fully executed. (Prompt-waiting races with already-queued input:
+    # an earlier command's prompt can satisfy the wait before this
+    # command even spawns.)
+    global _done_counter
+    _done_counter += 1
+    sentinel = f"__AXDONE{_done_counter}__"
     mark = term.mark()
-    term.send(cmd)
-    # Wait until the shell prompt reappears (command finished) or the
-    # budget expires; fixed sleeps flake under TCG load.
+    term.send(f"{cmd}; echo {sentinel}")
     deadline = time.time() + wait
     while time.time() < deadline:
         term.pump(0.4)
         out = term.since(mark)
-        # prompt at line start, possibly followed by nothing yet
-        if out.rstrip().endswith("$") or "\n$ " in out:
-            # give the tail a moment to flush
+        if sentinel in out:
             term.pump(0.3)
             break
     return term.since(mark)
@@ -119,7 +126,7 @@ def main():
         print(f"{'PASS' if cond else 'FAIL'}: {name}" + (f" -- {detail}" if detail and not cond else ""))
 
     try:
-        booted = wait_for(term, "DHCP: eth0 configured", timeout=40)
+        booted = wait_for(term, "DHCP: eth0 configured", timeout=60)
         check("boot to shell (DHCP done)", booted)
         term.pump(2)
 
@@ -158,8 +165,8 @@ def main():
         # repeated create/delete churn (transaction stress)
         ok = True
         for i in range(5):
-            run_cmd(term, f"touch churn{i}", wait=1.5)
-            out = run_cmd(term, f"rm churn{i}", wait=1.5)
+            run_cmd(term, f"touch churn{i}", wait=6)
+            out = run_cmd(term, f"rm churn{i}", wait=6)
             if "cannot" in out or "error" in out.lower():
                 ok = False
         check("create/delete churn x5", ok)
@@ -171,9 +178,10 @@ def main():
         # loopback TCP self-test if present in the image
         out = run_cmd(term, "ls /Binaries", wait=2)
         if "net_test" in out:
-            out = run_cmd(term, "net_test", wait=8)
-            low = out.lower()
-            check("net_test loopback tcp", "fail" not in low and "error" not in low, out[-400:])
+            out = run_cmd(term, "net_test", wait=30)
+            # net_test's later stages (host HTTP server) legitimately
+            # fail without a host listener; assert the loopback stage.
+            check("net_test loopback tcp", "loopback TCP PASS" in out, out[-400:])
         else:
             check("net_test loopback tcp (skipped: not in image)", True)
 
