@@ -732,6 +732,22 @@ int axfs2_volume_open(struct axfs2_volume *v,
     v->inode_count = sb.inode_count;
     v->root_inode = sb.root_inode;
     v->transaction_id = sb.transaction_id;
+    /* Geometry validation: superblock_check verifies the CRC and
+       group math, but gdt/inode-table/root fields were copied
+       verbatim - a crafted SB pointed table reads/writes at
+       attacker-chosen LBAs. Require every region inside the volume
+       and the inode table fully contained. */
+    {
+        uint64_t it_blocks = inode_table_block_count(v->inode_count);
+        if (v->inode_count == 0 || v->root_inode >= v->inode_count ||
+            v->gdt_block < 2 || v->gdt_block >= v->total_blocks ||
+            v->inode_table_block < 2 ||
+            v->inode_table_block >= v->total_blocks ||
+            it_blocks > v->total_blocks - v->inode_table_block ||
+            gdt_block_count(v->group_count) >
+                v->total_blocks - v->gdt_block)
+            return -1;
+    }
     /* Recovery: reclaim blocks that no structure
        references (orphans from an interrupted
        transaction). Best-effort: reclaim scans every inode and tree
@@ -758,6 +774,7 @@ int axfs2_volume_alloc_block(struct axfs2_volume *v, uint64_t *out)
         for (uint64_t i = 0; i < limit; i++) {
             if (!(blk[i / 8] & (1u << (i % 8)))) {
                 blk[i / 8] |= (uint8_t)(1u << (i % 8));
+                axfs2_block_set_checksum(blk);
                 if (write_block(v, bb, blk) != 0)
                     return -1;
                 *out = group_start + i;
@@ -781,6 +798,7 @@ int axfs2_volume_free_block(struct axfs2_volume *v, uint64_t block)
     if (!(blk[i / 8] & (1u << (i % 8))))
         return -1;   /* already free */
     blk[i / 8] &= (uint8_t)~(1u << (i % 8));
+    axfs2_block_set_checksum(blk);
     if (write_block(v, bb, blk) != 0)
         return -1;
     return 0;

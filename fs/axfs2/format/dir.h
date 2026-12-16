@@ -25,29 +25,48 @@
 static inline uint16_t axfs2_dir_entry_name_len(const uint8_t *blk,
                                                  uint32_t i)
 {
+    /* Clamp the walk to the block: on-disk name_len values are
+       untrusted and an unchecked advance walks off the 4 KiB block. */
+    const uint32_t limit = AXFS2_BLOCK_SIZE - 8;
     uint32_t off = 8;
     for (uint32_t j = 0; j < i; j++) {
+        if (off >= limit)
+            return axfs2_load_le16(blk + limit - 2);
         uint16_t nl = axfs2_load_le16(blk + off);
+        if (nl > 255)
+            nl = 255;
         off += AXFS2_DIR_ENTRY_FIXED + nl;
     }
+    if (off > limit - 2)
+        off = limit - 2;
     return axfs2_load_le16(blk + off);
 }
 
 /* Pointer to the record of directory entry i. */
 static inline uint8_t *axfs2_dir_entry_at(uint8_t *blk, uint32_t i)
 {
+    const uint32_t limit = AXFS2_BLOCK_SIZE - 8;
     uint32_t off = 8;
     for (uint32_t j = 0; j < i; j++) {
+        if (off >= limit)
+            return blk + limit;
         uint16_t nl = axfs2_load_le16(blk + off);
+        if (nl > 255)
+            nl = 255;
         off += AXFS2_DIR_ENTRY_FIXED + nl;
     }
+    if (off > limit)
+        off = limit;
     return blk + off;
 }
 
 /* Name length of a directory record. */
 static inline uint16_t axfs2_dir_name_len(const uint8_t *rec)
 {
-    return axfs2_load_le16(rec);
+    /* Valid records have name_len in [1,255]; clamp corrupt values so
+       rec+2+nl consumers stay inside the block. */
+    uint16_t nl = axfs2_load_le16(rec);
+    return nl > 255 ? 255 : nl;
 }
 
 /* inode_number of a directory record. */
@@ -67,7 +86,8 @@ static inline uint8_t axfs2_dir_entry_type(const uint8_t *rec)
 /* Entry count of a directory leaf block (offset 0). */
 static inline uint32_t axfs2_dir_leaf_entry_count(const uint8_t *blk)
 {
-    return axfs2_load_le32(blk);
+    uint32_t n = axfs2_load_le32(blk);
+    return n > AXFS2_DIR_LEAF_MAX ? AXFS2_DIR_LEAF_MAX : n;
 }
 
 /* Set the entry count of a directory leaf block (offset 0). */

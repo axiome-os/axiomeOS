@@ -12,7 +12,11 @@
 static int read_block(struct axfs2_volume *v, uint64_t block,
                       void *buf)
 {
-    return axfs2_volume_read_block(v, block, buf);
+    if (axfs2_volume_read_block(v, block, buf) != 0)
+        return -1;
+    /* Tree blocks are CRC-64 stamped on every write path in this
+       layer; refuse corrupt/torn blocks instead of walking them. */
+    return axfs2_block_verify((const uint8_t *)buf) ? 0 : -1;
 }
 
 static int write_block(struct axfs2_volume *v, uint64_t block,
@@ -97,6 +101,7 @@ static int find_leaf_for(struct axfs2_volume *v, uint64_t root_block,
     uint8_t blk[AXFS2_BLOCK_SIZE];
     __builtin_memset(blk, 0, sizeof(blk));
     axfs2_extent_leaf_set_entry_count(blk, 0);
+    axfs2_block_set_checksum(blk);
     if (write_block(v, block, blk) != 0)
         return -1;
     if (index_insert(v, root_block, logical_start, block) != 0)
@@ -299,9 +304,15 @@ int axfs2_extent_tree_lookup(struct axfs2_volume *v, uint64_t root_block,
             (leaf_blk + 8 + i * sizeof(struct axfs2_extent));
         if (logical >= e->logical_start &&
             logical < e->logical_start + e->block_count) {
-            /* Physical block backing logical `logical`. */
-            *phys_start = e->physical_start +
-                          (logical - e->logical_start);
+            /* Validate the on-disk extent range against the volume
+               before handing out a physical block: a crafted extent
+               pointed reads/writes at arbitrary device blocks. */
+            uint64_t off = logical - e->logical_start;
+            if (e->physical_start >= v->total_blocks ||
+                off >= v->total_blocks - e->physical_start ||
+                e->block_count > v->total_blocks - e->physical_start)
+                return -1;
+            *phys_start = e->physical_start + off;
             *block_count = e->block_count;
             return 0;
         }

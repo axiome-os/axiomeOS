@@ -25,7 +25,10 @@ _Static_assert(sizeof(struct axfs2_index_entry) == 16,
 /* Entry count of an index node block (offset 0). */
 static inline uint32_t axfs2_index_entry_count(const uint8_t *blk)
 {
-    return axfs2_load_le32(blk);
+    /* Clamp to block capacity: the on-disk u32 is untrusted and every
+       walker indexes blk+8+i*16 with it. */
+    uint32_t n = axfs2_load_le32(blk);
+    return n > AXFS2_INDEX_MAX ? AXFS2_INDEX_MAX : n;
 }
 
 /* Set the entry count of an index node block (offset 0). */

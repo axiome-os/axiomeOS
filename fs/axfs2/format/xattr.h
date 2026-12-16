@@ -83,7 +83,8 @@ static inline int axfs2_xattr_name_valid(const uint8_t *name, uint16_t len)
 /* Entry count of an xattr leaf block (offset 0). */
 static inline uint32_t axfs2_xattr_leaf_entry_count(const uint8_t *blk)
 {
-    return axfs2_load_le32(blk);
+    uint32_t n = axfs2_load_le32(blk);
+    return n > AXFS2_XATTR_LEAF_MAX ? AXFS2_XATTR_LEAF_MAX : n;
 }
 
 /* Set the entry count of an xattr leaf block (offset 0). */

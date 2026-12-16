@@ -17,7 +17,11 @@
 static int read_block(struct axfs2_volume *v, uint64_t block,
                       void *buf)
 {
-    return axfs2_volume_read_block(v, block, buf);
+    if (axfs2_volume_read_block(v, block, buf) != 0)
+        return -1;
+    /* Tree blocks are CRC-64 stamped on every write path in this
+       layer; refuse corrupt/torn blocks instead of walking them. */
+    return axfs2_block_verify((const uint8_t *)buf) ? 0 : -1;
 }
 
 static int write_block(struct axfs2_volume *v, uint64_t block,
@@ -212,6 +216,7 @@ static int xattr_ensure_leaf_for(struct axfs2_volume *v, uint64_t root_block,
     uint8_t blk[AXFS2_BLOCK_SIZE];
     __builtin_memset(blk, 0, sizeof(blk));
     axfs2_xattr_leaf_set_entry_count(blk, 0);
+    axfs2_block_set_checksum(blk);
     if (write_block(v, block, blk) != 0)
         return -1;
     if (xattr_index_insert(v, root_block, name[0], block, 1) != 0)

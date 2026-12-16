@@ -19,7 +19,8 @@
 
 static inline uint32_t axfs2_extent_leaf_entry_count(const uint8_t *blk)
 {
-    return axfs2_load_le32(blk);
+    uint32_t n = axfs2_load_le32(blk);
+    return n > AXFS2_EXTENT_LEAF_MAX ? AXFS2_EXTENT_LEAF_MAX : n;
 }
 
 static inline void axfs2_extent_leaf_set_entry_count(uint8_t *blk, uint32_t n)
