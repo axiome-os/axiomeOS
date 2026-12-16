@@ -227,7 +227,9 @@ def main():
         run_cmd(term, "mv hnums2 hnums3")
         out = run_cmd(term, "ls hnums3")
         mv_ok = has_line(out, "hnums3")
-        run_cmd(term, "ln -s hnums3 hlink")
+        # -f so reruns on a reused disk replace any existing link
+        # instead of failing EEXIST and testing the stale one.
+        run_cmd(term, "ln -sf hnums3 hlink")
         out2 = run_cmd(term, "readlink hlink")
         link_ok = has_line(out2, "hnums3")
         out3 = run_cmd(term, "cat hlink")
