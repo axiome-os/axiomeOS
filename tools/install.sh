@@ -55,14 +55,20 @@ fi
 #   LBA 524288   - end
 
 echo ""
+echo "Step 0: Unmounting any mounted partitions on $DEV first (a mounted
+filesystem could write stale cached data back over the new image)..."
+umount "${DEV}1" 2>/dev/null || true
+umount "${DEV}2" 2>/dev/null || true
+umount "$DEV" 2>/dev/null || true
+sync
+
+echo ""
 echo "Step 1: Writing disk image to $DEV (partition data)..."
 dd if="$DISK_IMG" of="$DEV" bs=1M status=progress conv=fsync
 sync
 
 echo ""
 echo "Step 2: Creating GPT partition table..."
-umount "${DEV}1" 2>/dev/null || true
-umount "${DEV}2" 2>/dev/null || true
 
 parted -s "$DEV" mklabel gpt
 parted -s "$DEV" unit s mkpart primary fat32 2048 131071
