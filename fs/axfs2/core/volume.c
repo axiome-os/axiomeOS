@@ -490,10 +490,14 @@ static int collect_inode_refs(struct axfs2_volume *v, uint32_t ino,
     if (in.extent_root) {
         if (ref_mark(seen, total, in.extent_root) != 0)
             return -1;
-        /* A file inode's extent_root is an extent tree;
-           a directory's extent_root is a directory tree. */
+        /* A file or symlink inode's extent_root is an extent tree
+           (symlink targets are stored as extent file data); a
+           directory's extent_root is a directory tree. Symlinks must
+           descend into leaf data blocks too, or the reclaim pass
+           frees live target blocks to the allocator. */
         if (collect_tree_refs(v, in.extent_root,
-                              in.in_type == AXFS2_INODE_FILE,
+                              in.in_type == AXFS2_INODE_FILE ||
+                              in.in_type == AXFS2_INODE_SYMLINK,
                               seen, total) != 0)
             return -1;
     }
