@@ -467,6 +467,11 @@ int sys_shm_stat(int id, uint64_t *pages, int *owner_pid)
                        (long)owner_pid, 0, 0, 0);
 }
 
+int sys_shm_detach(int id)
+{
+    return ax_syscall6(SYS_SHM_DETACH, (long)id, 0, 0, 0, 0, 0);
+}
+
 int sys_sethostname(const char *name)
 {
     return (int)ax_syscall6(SYS_SETHOSTNAME, (long)name, 0, 0, 0, 0, 0);

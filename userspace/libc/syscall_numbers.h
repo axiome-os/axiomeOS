@@ -157,8 +157,9 @@
 #define SYS_SETQUOTA      102 /* setquota(quota_us, period_us): 0 quota=unlimited */
 #define SYS_SETMEMLIMIT   103 /* setmemlimit(limit_kib): 0=unlimited */
 #define SYS_SHM_STAT      104 /* shm_stat(id, pages*, owner_pid*): segment info */
+#define SYS_SHM_DETACH    105 /* shm_detach(id): unmap + drop attach ref */
 
-#define __SYS_LAST       105   /* one past the highest number */
+#define __SYS_LAST       106   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000
