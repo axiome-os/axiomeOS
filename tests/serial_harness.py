@@ -84,6 +84,20 @@ def run_cmd(term, cmd, wait=12.0):
     return term.since(mark)
 
 
+def has_line(out, text):
+    # Exact output line (the typed command echo is a longer line, so
+    # this distinguishes real output from input echo).
+    return re.search(r"(?m)^" + re.escape(text) + r"\s*$", out) is not None
+
+
+def has_count_line(out, count, name=None):
+    pat = r"(?m)^\s*" + re.escape(str(count)) + r"\s+"
+    if name:
+        pat += re.escape(name)
+    pat += r"\s*$"
+    return re.search(pat, out) is not None
+
+
 def wait_for(term, needle, timeout=30):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -176,6 +190,97 @@ def main():
             if "cannot" in out or "error" in out.lower():
                 ok = False
         check("create/delete churn x5", ok)
+
+        # --- shell / utility semantics ---------------------------------
+        out = run_cmd(term, "pwd")
+        check("pwd at root", has_line(out, "/"), out[-200:])
+
+        out = run_cmd(term, "whoami")
+        check("whoami is root", has_line(out, "root"), out[-200:])
+        out = run_cmd(term, "id")
+        check("id reports uid/gid 0", "uid=0(root)" in out and "gid=0(root)" in out, out[-200:])
+        out = run_cmd(term, "uname")
+        check("uname reports kernel", has_line(out, "axiomeKernel"), out[-200:])
+        out = run_cmd(term, "hostname")
+        check("hostname is localhost", has_line(out, "localhost"), out[-200:])
+
+        run_cmd(term, "seq 41 44 > hnums")
+        out = run_cmd(term, "wc -l hnums")
+        check("wc counts generated lines", has_count_line(out, 4, "hnums"), out[-200:])
+        out = run_cmd(term, "grep 43 hnums")
+        check("grep finds generated line", has_line(out, "43"), out[-200:])
+        out = run_cmd(term, "head -n 2 hnums")
+        head_ok = has_line(out, "41") and has_line(out, "42") and not has_line(out, "43")
+        out2 = run_cmd(term, "tail -n 2 hnums")
+        tail_ok = has_line(out2, "43") and has_line(out2, "44") and not has_line(out2, "41")
+        check("head/tail select line windows", head_ok and tail_ok, (out + out2)[-300:])
+
+        run_cmd(term, "cp hnums hnums2")
+        out = run_cmd(term, "cmp hnums hnums2; echo cmpdone")
+        cmp_ok = has_line(out, "cmpdone") and "differ" not in out and "bytes differ" not in out
+        run_cmd(term, "cp hnums htrunc")
+        run_cmd(term, "truncate -s 0 htrunc")
+        out2 = run_cmd(term, "wc -c htrunc")
+        trunc_ok = has_count_line(out2, 0, "htrunc")
+        check("cp+cmp identical, truncate to zero", cmp_ok and trunc_ok, (out + out2)[-300:])
+
+        run_cmd(term, "mv hnums2 hnums3")
+        out = run_cmd(term, "ls hnums3")
+        mv_ok = has_line(out, "hnums3")
+        run_cmd(term, "ln -s hnums3 hlink")
+        out2 = run_cmd(term, "readlink hlink")
+        link_ok = has_line(out2, "hnums3")
+        out3 = run_cmd(term, "cat hlink")
+        link_ok = link_ok and has_line(out3, "44")
+        check("mv rename + symlink follow", mv_ok and link_ok, (out + out2 + out3)[-300:])
+
+        out = run_cmd(term, "stat -c '%n %s %F' hnums")
+        check("stat format reports size/type", "hnums 12 regular file" in out, out[-200:])
+
+        out = run_cmd(term, "seq 41 43 | wc -l")
+        check("pipeline seq into wc", has_count_line(out, 3), out[-200:])
+
+        out = run_cmd(term, "true && echo ANDOK")
+        and_ok = has_line(out, "ANDOK")
+        out2 = run_cmd(term, "false && echo BADAND")
+        and_ok = and_ok and not has_line(out2, "BADAND")
+        out3 = run_cmd(term, "false || echo OROK")
+        or_ok = has_line(out3, "OROK")
+        check("&& and || short-circuit", and_ok and or_ok, (out + out2 + out3)[-300:])
+
+        run_cmd(term, "export AXHVAR=hello42")
+        out = run_cmd(term, "env")
+        env_ok = has_line(out, "AXHVAR=hello42")
+        out2 = run_cmd(term, "AXV=world; echo hello $AXV")
+        var_ok = has_line(out2, "hello world")
+        out3 = run_cmd(term, "false; echo status$?")
+        status_ok = has_line(out3, "status1")
+        check("export/env, shell variable, $? status", env_ok and var_ok and status_ok,
+              (out + out2 + out3)[-300:])
+
+        run_cmd(term, "mkdir hcd")
+        run_cmd(term, "cd hcd")
+        out = run_cmd(term, "pwd")
+        cd_ok = has_line(out, "/hcd")
+        out2 = run_cmd(term, "touch inside")
+        cd_ok = cd_ok and "cannot touch" not in out2
+        run_cmd(term, "cd /")
+        out3 = run_cmd(term, "stat hcd/inside")
+        cd_ok = cd_ok and "File: hcd/inside" in out3 and "Size: 0" in out3
+        check("cd/pwd + relative create in subdir", cd_ok, (out + out2 + out3)[-400:])
+
+        run_cmd(term, "touch -c habsent")
+        out = run_cmd(term, "stat habsent")
+        nocreate_ok = "No such file or directory" in out
+        run_cmd(term, "mkdir hempty")
+        run_cmd(term, "rmdir hempty")
+        out2 = run_cmd(term, "stat hempty")
+        rmdir_ok = "No such file or directory" in out2
+        check("touch -c creates nothing; rmdir removes empty dir",
+              nocreate_ok and rmdir_ok, (out + out2)[-300:])
+
+        out = run_cmd(term, "nosuchcmd123")
+        check("unknown command reported", "command not found" in out, out[-200:])
 
         # process listing sanity (snapshot paths)
         out = run_cmd(term, "ps")
