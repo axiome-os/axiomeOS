@@ -20,10 +20,13 @@ void __axiome_set_environ(char **envp)
 
 /* Simple free-list allocator with block headers */
 typedef struct block {
+    uint32_t magic;     /* BLOCK_MAGIC while this is a live header */
     size_t size;        /* Size of user data (excluding header) */
     int free;           /* 1 if free, 0 if allocated */
     struct block *next; /* Next block in list */
 } block_t;
+
+#define BLOCK_MAGIC 0xB10C4B11u
 
 #define BLOCK_SIZE sizeof(block_t)
 #define ALIGN16(x) (((x) + 15UL) & ~15UL)
@@ -35,6 +38,7 @@ static void init_heap(void)
     if (heap_init)
         return;
     free_list = (block_t *)heap;
+    free_list->magic = BLOCK_MAGIC;
     free_list->size = HEAP_SIZE - BLOCK_SIZE;
     free_list->free = 1;
     free_list->next = NULL;
@@ -46,6 +50,7 @@ static void split_block(block_t *block, size_t size)
     if (block->size >= size + BLOCK_SIZE + 16)
     {
         block_t *new_block = (block_t *)((char *)block + BLOCK_SIZE + size);
+        new_block->magic = BLOCK_MAGIC;
         new_block->size = block->size - size - BLOCK_SIZE;
         new_block->free = 1;
         new_block->next = block->next;
@@ -75,6 +80,13 @@ void *malloc(size_t n)
 {
     if (n == 0)
         return NULL;
+    /* Bound before ALIGN16: n near SIZE_MAX wrapped the alignment
+       to a tiny allocation that callers then overflowed. */
+    if (n > HEAP_SIZE)
+    {
+        errno = ENOMEM;
+        return NULL;
+    }
     
     if (!heap_init)
         init_heap();
@@ -101,8 +113,17 @@ void free(void *p)
 {
     if (!p)
         return;
-    
+
+    /* Validate before trusting the header: foreign/interior pointers
+       and double-frees used to corrupt the free list (a double-free
+       could manufacture overlapping free blocks via merge). */
+    uintptr_t up = (uintptr_t)p;
+    if (up < (uintptr_t)(heap + BLOCK_SIZE) ||
+        up >= (uintptr_t)(heap + HEAP_SIZE))
+        return;
     block_t *block = (block_t *)((char *)p - BLOCK_SIZE);
+    if (block->magic != BLOCK_MAGIC || block->free)
+        return;
     block->free = 1;
     merge_free_blocks();
 }
