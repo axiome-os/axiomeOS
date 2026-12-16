@@ -558,6 +558,38 @@ int axfs2_volume_reclaim_orphans(struct axfs2_volume *v)
             return -1;
     }
 
+    /* Rebuild bitmap marks from the committed reference set BEFORE
+       freeing anything: bitmap blocks are updated in place ahead of
+       the superblock commit point, so a power loss mid-update can
+       leave live blocks marked free - the allocator would then hand
+       a live block to a new file. Union `seen` into the on-disk
+       bitmaps (CRC-stamped like alloc/free paths) so the allocator
+       can never reuse a referenced block after such a tear. */
+    for (uint64_t g = 0; g < v->group_count; g++) {
+        uint64_t bb = axfs2_volume_bitmap_block(v, g);
+        uint8_t bm[AXFS2_BLOCK_SIZE];
+        if (axfs2_blk_read(v->ops, v->ctx, bb,
+                           bm, AXFS2_BLOCK_SIZE) != 0)
+            return -1;
+        uint64_t start = g * v->blocks_per_group;
+        uint64_t limit = total - start;
+        if (limit > v->blocks_per_group)
+            limit = v->blocks_per_group;
+        int changed = 0;
+        for (uint64_t i = 0; i < limit; i++) {
+            uint64_t bit = 1u << (i % 8);
+            if (ref_test(seen, start + i) && !(bm[i / 8] & bit)) {
+                bm[i / 8] |= (uint8_t)bit;
+                changed = 1;
+            }
+        }
+        if (changed) {
+            axfs2_block_set_checksum(bm);
+            if (write_block(v, bb, bm) != 0)
+                return -1;
+        }
+    }
+
     /* Free every allocated block that is not referenced.
        Each group bitmap is read once (block_is_allocated
        would re-read it per block). */
@@ -918,6 +950,12 @@ int axfs2_inode_load(struct axfs2_volume *v, uint32_t ino,
     if (read_block(v, block, blk) != 0)
         return -1;
     __builtin_memcpy(out, blk + in_off, sizeof(*out));
+    /* Verify the per-record CRC before trusting any field: a torn
+       inode-table write (in-place, pre-commit) must read as a free
+       slot, not as a plausible-looking live inode. */
+    if (axfs2_crc64((const uint8_t *)out, AXFS2_INODE_CHECKSUM_COVERAGE) !=
+        out->checksum)
+        return -1;
     if (out->inode_number != ino)
         return -1;
     return 0;
