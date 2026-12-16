@@ -90,14 +90,15 @@ static int axw_send_request(int fd, uint32_t sender_id, uint16_t opcode,
 {
     if (nargs < 0 || nargs > AXW_MAX_ARGS)
         return -1;
-    uint16_t size = (uint16_t)(8u + (uint32_t)nargs * 4u);
-    uint8_t buf[8 + AXW_MAX_ARGS * 4];
+    uint16_t size = (uint16_t)(AXW_HDR_SIZE + (uint32_t)nargs * 4u);
+    uint8_t buf[AXW_HDR_SIZE + AXW_MAX_ARGS * 4];
     struct axw_msg_hdr *hdr = (struct axw_msg_hdr *)buf;
     hdr->sender_id = sender_id;
+    hdr->conn_id = 0;   /* kernel stamps the real conn id */
     hdr->opcode = opcode;
     hdr->size = size;
     if (nargs > 0)
-        __builtin_memcpy(buf + 8, args, (size_t)nargs * 4u);
+        __builtin_memcpy(buf + AXW_HDR_SIZE, args, (size_t)nargs * 4u);
     if (write(fd, buf, size) != (long)size)
         return -1;
     return 0;
@@ -120,7 +121,7 @@ static int axw_read_exact(int fd, void *buf, size_t len)
 static int axw_read_message(int fd, struct axw_msg_hdr *hdr,
                             uint32_t *args)
 {
-    uint8_t buf[8 + AXW_MAX_ARGS * 4];
+    uint8_t buf[AXW_HDR_SIZE + AXW_MAX_ARGS * 4];
     /* Read the full message in one go. axw_dev_read_conn copies the entire
        message (header + args) into the buffer, consuming one queue entry. */
     long r = read(fd, buf, sizeof(buf));
@@ -132,9 +133,9 @@ static int axw_read_message(int fd, struct axw_msg_hdr *hdr,
     uint16_t total = hdr->size;
     if (r < (long)total)
         return -1;
-    int nargs = (int)((total - 8u) / 4u);
+    int nargs = (total >= AXW_HDR_SIZE) ? (int)(((uint32_t)total - AXW_HDR_SIZE) / 4u) : -1;
     if (nargs > 0)
-        __builtin_memcpy(args, buf + 8, (size_t)nargs * 4u);
+        __builtin_memcpy(args, buf + AXW_HDR_SIZE, (size_t)nargs * 4u);
     return nargs;
 }
 

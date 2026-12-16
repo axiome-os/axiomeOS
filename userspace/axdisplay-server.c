@@ -267,13 +267,14 @@ static int axw_send_event(uint32_t sender_id, uint16_t opcode,
 {
     if (axw_fd < 0 || nargs < 0 || nargs > AXW_MAX_ARGS)
         return -1;
-    uint8_t buf[8 + AXW_MAX_ARGS * 4];
+    uint8_t buf[AXW_HDR_SIZE + AXW_MAX_ARGS * 4];
     struct axw_msg_hdr *hdr = (struct axw_msg_hdr *)buf;
     hdr->sender_id = sender_id;
+    hdr->conn_id = 0;   /* kernel stamps the real conn id */
     hdr->opcode = opcode;
-    hdr->size = (uint16_t)(8u + (uint32_t)nargs * 4u);
+    hdr->size = (uint16_t)(AXW_HDR_SIZE + (uint32_t)nargs * 4u);
     if (nargs > 0)
-        __builtin_memcpy(buf + 8, args, (size_t)nargs * 4u);
+        __builtin_memcpy(buf + AXW_HDR_SIZE, args, (size_t)nargs * 4u);
     if (write(axw_fd, buf, hdr->size) != (long)hdr->size)
         return -1;
     return 0;
@@ -550,9 +551,40 @@ static void draw_cursor(struct axgui_fb *fb, int x, int y)
 
 /* ---- protocol message reading ---- */
 
+/* Kernel-authenticated sender check: resolve the stamped conn_id to
+   its pid (cached; conn ids are unique per open) and require the
+   surface-shaped sender_id's pid component to match. */
+static int axw_sender_ok(const struct axw_msg_hdr *hdr)
+{
+    static struct { uint32_t conn; int pid; } cache[16];
+    static int ncache;
+    if (hdr->conn_id == 0)
+        return 0;
+    int pid = -1;
+    for (int i = 0; i < ncache; i++)
+        if (cache[i].conn == hdr->conn_id)
+            pid = cache[i].pid;
+    if (pid < 0)
+    {
+        struct axw_conn_pid req;
+        req.conn_id = hdr->conn_id;
+        req.pid = -1;
+        if (ioctl(axw_fd, AXW_IOC_CONN_PID, &req) != 0 || req.pid < 0)
+            return 0;
+        pid = req.pid;
+        if (ncache < 16)
+        {
+            cache[ncache].conn = hdr->conn_id;
+            cache[ncache].pid = pid;
+            ncache++;
+        }
+    }
+    return ((hdr->sender_id >> 16) & 0x7FFFu) == (uint32_t)(pid & 0x7FFF);
+}
+
 static int axw_read_message(int fd, struct axw_msg_hdr *hdr, uint32_t *args)
 {
-    uint8_t buf[8 + AXW_MAX_ARGS * 4];
+    uint8_t buf[AXW_HDR_SIZE + AXW_MAX_ARGS * 4];
     long r = read(fd, buf, sizeof(buf));
     if (r <= 0)
         return -1;
@@ -562,9 +594,9 @@ static int axw_read_message(int fd, struct axw_msg_hdr *hdr, uint32_t *args)
     uint16_t total = hdr->size;
     if (r < (long)total)
         return -1;
-    int nargs = (int)((total - 8u) / 4u);
+    int nargs = (total >= AXW_HDR_SIZE) ? (int)(((uint32_t)total - AXW_HDR_SIZE) / 4u) : -1;
     if (nargs > 0)
-        __builtin_memcpy(args, buf + 8, (size_t)nargs * 4u);
+        __builtin_memcpy(args, buf + AXW_HDR_SIZE, (size_t)nargs * 4u);
     return nargs;
 }
 
@@ -606,6 +638,19 @@ static void handle_create_pool(uint32_t sender_id, const uint32_t *args, int nar
     if (shmid <= 0 || width == 0 || height == 0 ||
         width > 4096 || height > 4096)
         return;
+    /* Validate pool geometry against the REAL segment size: the
+       blitter reads pitch*height from our mapping, so a client naming
+       a 1-page segment with 4096x4096 dims read neighbouring SHM
+       slots. SYS_SHM_STAT is kernel-authenticated segment info. */
+    {
+        uint64_t seg_pages = 0;
+        int seg_owner = -1;
+        if (sys_shm_stat((int)shmid, &seg_pages, &seg_owner) != 0)
+            return;
+        if (seg_pages > (UINT64_MAX / 4096) ||
+            seg_pages * 4096 < (uint64_t)width * height * 4u)
+            return;
+    }
     if (buffer_find(buffer_id))
         return;
     struct buffer *b = buffer_alloc(buffer_id, shmid, width, height, 0);
@@ -2093,7 +2138,7 @@ int main(int argc, char **argv)
             {
                 /* Other server globals - ignore. */
             }
-            else
+            else if (axw_sender_ok(&hdr))
             {
                 switch (hdr.opcode)
                 {

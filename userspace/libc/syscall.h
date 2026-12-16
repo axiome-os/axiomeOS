@@ -136,6 +136,7 @@ int sys_meminfo(struct meminfo *mi);
    behaviour is: if path contains '/', exec it directly, else search
    /, /bin, /Binaries like sys_spawn_cmd). Returns child pid or -1. */
 long sys_spawnve(const char *path, char *const argv[], char *const envp[]);
+int sys_shm_stat(int id, uint64_t *pages, int *owner_pid);
 int sys_sethostname(const char *name);
 int sys_mountlist(struct mount_info *out, int max);
 int sys_settime(unsigned long long utc_sec);

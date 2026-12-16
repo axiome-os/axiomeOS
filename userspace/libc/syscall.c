@@ -461,6 +461,12 @@ long sys_spawnve(const char *path, char *const argv[], char *const envp[])
     return ax_syscall6(SYS_SPAWNVE, (long)path, (long)argv, (long)envp, 0, 0, 0);
 }
 
+int sys_shm_stat(int id, uint64_t *pages, int *owner_pid)
+{
+    return ax_syscall6(SYS_SHM_STAT, (long)id, (long)pages,
+                       (long)owner_pid, 0, 0, 0);
+}
+
 int sys_sethostname(const char *name)
 {
     return (int)ax_syscall6(SYS_SETHOSTNAME, (long)name, 0, 0, 0, 0, 0);

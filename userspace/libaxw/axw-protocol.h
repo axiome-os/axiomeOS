@@ -125,8 +125,19 @@
 /* ---- fixed-size wire message header ---- */
 struct axw_msg_hdr {
     uint32_t sender_id;
+    uint32_t conn_id;    /* v2: kernel-stamped sender connection id */
     uint16_t opcode;
-    uint16_t size;   /* total bytes, including this 8-byte header */
+    uint16_t size;   /* total bytes, including this 12-byte header */
+};
+
+#define AXW_HDR_SIZE ((uint32_t)sizeof(struct axw_msg_hdr))
+
+/* AXW device ioctl: resolve a stamped conn_id to the pid that opened
+   it. arg = struct axw_conn_pid* (conn_id in, pid out). */
+#define AXW_IOC_CONN_PID 0x60u
+struct axw_conn_pid {
+    uint32_t conn_id;
+    int32_t pid;
 };
 
 /* Maximum inline args per message (size = 8 + nargs*4). */
