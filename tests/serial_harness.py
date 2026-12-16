@@ -12,6 +12,7 @@ Requires: qemu-system-x86_64, OVMF_CODE_4M.fd (override --ovmf).
 """
 import argparse
 import os
+import re
 import pty
 import select
 import shutil
@@ -68,11 +69,16 @@ def run_cmd(term, cmd, wait=12.0):
     sentinel = f"__AXDONE{_done_counter}__"
     mark = term.mark()
     term.send(f"{cmd}; echo {sentinel}")
+    # Match the sentinel alone at line start (the shell's echo
+    # output). A plain substring test also matches the tty echo of
+    # the typed command line itself, which contains the sentinel
+    # text and would return before the command even spawns.
+    pat = re.compile(r"(^|\n)" + re.escape(sentinel) + r"\r")
     deadline = time.time() + wait
     while time.time() < deadline:
         term.pump(0.4)
         out = term.since(mark)
-        if sentinel in out:
+        if pat.search(out):
             term.pump(0.3)
             break
     return term.since(mark)
