@@ -810,7 +810,12 @@ static void alloc_inode_record(uint8_t *blk, uint64_t in_off, uint32_t ino,
                                uint32_t in_type)
 {
     struct axfs2_inode *in = (struct axfs2_inode *)(blk + in_off);
+    /* Preserve monotonic generation across slot reuse: a stale open
+       fd must not silently alias the new file in this slot (ABA).
+       The freed marker record (free_inode) also bumps it. */
+    uint64_t gen = in->generation + 1;
     __builtin_memset(in, 0, sizeof(*in));
+    in->generation = gen;
     in->inode_number = ino;
     in->in_type = in_type;
     in->mode = 0644;
@@ -889,7 +894,9 @@ int axfs2_volume_free_inode(struct axfs2_volume *v, uint32_t ino)
     struct axfs2_inode *in = (struct axfs2_inode *)(blk + in_off);
     if (in->inode_number != ino)
         return -1;   /* already free */
+    uint64_t gen = in->generation + 1;
     __builtin_memset(in, 0, sizeof(*in));
+    in->generation = gen;   /* stale open fds fail the gen check */
     /* A free slot is recognised by inode_number != index; use a
        marker no valid index can equal. */
     in->inode_number = 0xFFFFFFFFu;
