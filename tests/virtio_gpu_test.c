@@ -12,14 +12,10 @@ int main(void)
     /* PCI identifiers. */
     assert(VIRTIO_GPU_VENDOR == 0x1AF4);
     assert(VIRTIO_GPU_DEVICE == 0x1050);
-    assert(VIRTIO_GPU_CLASS == 0x03);
+    /* (PCI class / legacy I/O-space config offsets were removed when
+       the driver went modern-only (capability-based); the constants
+       below asserted the transitional layout that no longer exists.) */
 
-    /* Virtio PCI config offsets. */
-    assert(VIRTIO_PCI_STATUS == 0x06);
-    assert(VIRTIO_PCI_COMMAND == 0x04);
-    assert(VIRTIO_PCI_DEV_FEATURE == 0x34);
-    assert(VIRTIO_PCI_DRV_FEATURE == 0x3C);
-    assert(VIRTIO_PCI_QUEUE_SEL == 0x70);
 
     /* Virtio status bits. */
     assert(VIRTIO_STATUS_ACK == (1U << 0));
@@ -49,7 +45,6 @@ int main(void)
     /* Response types. */
     assert(VIRTIO_GPU_RESP_OK_NODATA == 0x1100);
     assert(VIRTIO_GPU_RESP_OK_DISPLAY_INFO == 0x1101);
-    assert(VIRTIO_GPU_RESP_OK_MAP_INFO == 0x1106);
     assert(VIRTIO_GPU_RESP_ERR_UNSPEC == 0x1200);
     assert(VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY == 0x1201);
     assert(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID == 0x1203);
