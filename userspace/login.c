@@ -44,8 +44,13 @@ int main(void)
         return 1;
     }
 
-    setuid((uid_t)uid);
-    setgid((gid_t)uid);
+    if (setuid((uid_t)uid) != 0 || setgid((gid_t)uid) != 0)
+    {
+        /* Dropping privileges failed: do NOT spawn the shell with
+           the login process's (SYSTEM) identity. */
+        printf("login: failed to assume uid %d\n", uid);
+        return 1;
+    }
     printf("Logged in as %s (uid %d)\n", user, uid);
 
     long pid = sys_spawn_cmd("sh", 2);
