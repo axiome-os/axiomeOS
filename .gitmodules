@@ -1,6 +1,3 @@
-[submodule "ports/mesa"]
-	path = ports/mesa
-	url = https://gitlab.freedesktop.org/mesa/mesa.git
 [submodule "kernel"]
 	path = kernel
 	url = https://github.com/axiome-os/axiomeKernel.git
