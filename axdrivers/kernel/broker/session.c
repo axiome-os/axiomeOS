@@ -292,6 +292,17 @@ void axdrv_session_device_removed(struct axdrv_device *dev)
     {
         if (s->device != dev)
             continue;
+        if (s->event_count == AXDRV_SESSION_EVENT_CAPACITY)
+        {
+            s->event_head =
+                (s->event_head + 1) % AXDRV_SESSION_EVENT_CAPACITY;
+            s->event_count--;
+        }
+        uint32_t tail =
+            (s->event_head + s->event_count) % AXDRV_SESSION_EVENT_CAPACITY;
+        memset(&s->events[tail], 0, sizeof(s->events[tail]));
+        s->events[tail].type = AXDRV_EVENT_DEVICE_REMOVED;
+        s->event_count++;
         s->device = 0;
         s->closed = 1;
         if (s->waiter)
