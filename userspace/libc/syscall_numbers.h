@@ -168,8 +168,10 @@
 #define SYS_AXDRV_IRQ_SUBSCRIBE 111 /* (session) -> 0; events arrive on wait */
 #define SYS_AXDRV_IRQ_UNSUBSCRIBE 112 /* (session) -> 0 */
 #define SYS_AXDRV_IRQ_ACK       113 /* (session): re-enable after servicing IRQ */
+#define SYS_AXDRV_DMA_ALLOC    114 /* (session, pages, user_va) -> device IOVA */
+#define SYS_AXDRV_DMA_FREE     115 /* (session, user_va) */
 
-#define __SYS_LAST       114   /* one past the highest number */
+#define __SYS_LAST       116   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

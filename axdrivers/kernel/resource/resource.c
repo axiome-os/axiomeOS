@@ -108,8 +108,10 @@ void axdrv_resource_destroy(struct axdrv_resource *r)
     kfree(r);
 }
 
-/* Device-held resources: dev->resources is an array of
-   dev->resource_count records. */
+/* Device-held resources: dev->resources is an array of pointers to
+   axdrv_resource records. The records stay registered in the global
+   registry until they are destroyed, so find_in_use() idempotency
+   still sees them; release paths destroy the records once. */
 
 int axdrv_device_add_resource(struct axdrv_device *dev,
                               struct axdrv_resource *r)
@@ -117,13 +119,13 @@ int axdrv_device_add_resource(struct axdrv_device *dev,
     if (!dev || !r)
         return -1;
     size_t n = dev->resource_count;
-    struct axdrv_resource *np = (struct axdrv_resource *)kmalloc(
+    struct axdrv_resource **np = (struct axdrv_resource **)kmalloc(
         (n + 1) * sizeof(*np));
     if (!np)
         return -1;
     for (size_t i = 0; i < n; i++)
         np[i] = dev->resources[i];
-    np[n] = *r;
+    np[n] = r;
     if (n > 0)
         kfree(dev->resources);
     dev->resources = np;
@@ -135,6 +137,7 @@ void axdrv_device_remove_resource(struct axdrv_device *dev, size_t index)
 {
     if (!dev || index >= dev->resource_count)
         return;
+    struct axdrv_resource *r = dev->resources[index];
     dev->resources[index] = dev->resources[dev->resource_count - 1];
     dev->resource_count--;
     if (dev->resource_count == 0)
@@ -142,6 +145,10 @@ void axdrv_device_remove_resource(struct axdrv_device *dev, size_t index)
         kfree(dev->resources);
         dev->resources = 0;
     }
+    /* The record is dropped from the device; destroy it so it is
+       unregistered and freed exactly once (the registry still
+       holds it). */
+    axdrv_resource_destroy(r);
 }
 
 void axdrv_device_release_all_resources(struct axdrv_device *dev)
@@ -149,7 +156,7 @@ void axdrv_device_release_all_resources(struct axdrv_device *dev)
     if (!dev)
         return;
     for (size_t i = 0; i < dev->resource_count; i++)
-        axdrv_resource_destroy(&dev->resources[i]);
+        axdrv_resource_destroy(dev->resources[i]);
     if (dev->resource_count > 0)
     {
         kfree(dev->resources);

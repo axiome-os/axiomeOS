@@ -102,6 +102,18 @@ int main(void)
     printf("axdrv invalid-session IRQ ack: %s\n",
            irq_result == -1 && errno == EBADF ? "PASS" : "FAIL");
 
+    errno = 0;
+    int64_t dma_iovm = axdrv_dma_alloc(
+        0, 1, (void *)(uintptr_t)0x10000000000ULL);
+    printf("axdrv invalid-session DMA alloc: %s\n",
+           dma_iovm == -1 && errno == EBADF ? "PASS" : "FAIL");
+
+    errno = 0;
+    int dma_free = axdrv_dma_free(
+        0, (void *)(uintptr_t)0x10000000000ULL);
+    printf("axdrv invalid-session DMA free: %s\n",
+           dma_free == -1 && errno == EBADF ? "PASS" : "FAIL");
+
     printf("\ndriver_test: done\n");
     sys_exit(0);
     return 0;

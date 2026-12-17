@@ -18,6 +18,9 @@ int axdrv_session_mmio_unmap(int pid, uint64_t handle, uint64_t virt);
 int axdrv_session_irq_subscribe(int pid, uint64_t handle);
 int axdrv_session_irq_unsubscribe(int pid, uint64_t handle);
 int axdrv_session_irq_ack(int pid, uint64_t handle);
+int axdrv_session_dma_alloc(int pid, uint64_t handle, uint64_t pages,
+                            uint64_t user_va, uint64_t *iovm);
+int axdrv_session_dma_free(int pid, uint64_t handle, uint64_t user_va);
 void axdrv_session_irq_dispatch(unsigned int irq);
 int axdrv_session_event_post(struct axdrv_device *dev,
                              const struct axdrv_event *event);

@@ -8,9 +8,13 @@
 #include "string.h"
 #include "pci.h"
 #include "vmm.h"
+#include "iommu.h"
+#include <axdrivers/dma.h>
 #include "hal/cshim.h"
 
 #define AXDRV_SESSION_HANDLE_BASE 0x4158445200000000ULL
+
+struct axdrv_resource;
 #define AXDRV_SESSION_EVENT_CAPACITY 32u
 #define AXDRV_SESSION_LIMIT 32u
 #define AXDRV_MMIO_MAX_PAGES 4096u
@@ -23,6 +27,19 @@ struct axdrv_mmio_mapping {
     uint64_t phys;
     uint64_t pages;
     struct axdrv_mmio_mapping *next;
+};
+
+/* Session DMA mapping: kernel-allocated frames are mapped into an
+   explicit user VA with MMU_SHARED; the session/device owns the
+   mapping and the frames until the session closes or the DMA is
+   freed. */
+struct axdrv_dma_mapping {
+    struct mmu_root *root;
+    uint64_t virt;
+    uint64_t phys_base;
+    uint64_t pages;
+    struct axdrv_resource *resource;
+    struct axdrv_dma_mapping *next;
 };
 
 struct axdrv_session {
@@ -39,6 +56,7 @@ struct axdrv_session {
     int free_on_close;
     struct thread *pending_wake;
     struct axdrv_mmio_mapping *mappings;
+    struct axdrv_dma_mapping *dma_mappings;
     int irq_line;
     int irq_pending;
     struct axdrv_session *next;
@@ -104,6 +122,40 @@ static void session_revoke_mappings_locked(struct axdrv_session *s)
     {
         struct axdrv_mmio_mapping *next = m->next;
         mmio_mapping_revoke(m);
+        kfree(m);
+        m = next;
+    }
+}
+
+static void dma_mapping_revoke(struct axdrv_dma_mapping *m)
+{
+    for (uint64_t i = 0; i < m->pages; i++)
+    {
+        uint64_t va = m->virt + i * PAGE_SIZE;
+        uint64_t entry = vmm_virt_entry_in(m->root, va);
+        /* munmap() may already have removed this grant and reused
+           its VA. Never revoke a replacement mapping owned by the
+           process. */
+        if ((entry & 1ULL) && (entry & (1ULL << 9)) &&
+            vmm_virt_to_phys_in(m->root, va) ==
+                m->phys_base + i * PAGE_SIZE)
+            (void)vmm_unmap_page_in(m->root, va);
+    }
+    /* The frames belong to the DMA resource; release them once the
+       user VA mapping is gone. */
+    if (m->resource && m->resource->state == AXDRV_RESOURCE_IN_USE)
+        axdrv_dma_release(m->resource);
+    m->resource = 0;
+}
+
+static void session_revoke_dma_mappings_locked(struct axdrv_session *s)
+{
+    struct axdrv_dma_mapping *m = s->dma_mappings;
+    s->dma_mappings = 0;
+    while (m)
+    {
+        struct axdrv_dma_mapping *next = m->next;
+        dma_mapping_revoke(m);
         kfree(m);
         m = next;
     }
@@ -180,6 +232,7 @@ static int session_close_locked(int pid, uint64_t handle,
         {
             *link = s->next;
             session_revoke_mappings_locked(s);
+            session_revoke_dma_mappings_locked(s);
             (void)session_irq_release_locked(s);
             if (s->device)
                 (void)__sync_bool_compare_and_swap(
@@ -237,6 +290,7 @@ void axdrv_session_close_all(int pid)
         }
         *link = s->next;
         session_revoke_mappings_locked(s);
+        session_revoke_dma_mappings_locked(s);
         (void)session_irq_release_locked(s);
         if (s->device)
             (void)__sync_bool_compare_and_swap(
@@ -480,6 +534,167 @@ int axdrv_session_mmio_unmap(int pid, uint64_t handle, uint64_t virt)
     return 0;
 }
 
+/* ---- Session-scoped DMA ---- */
+
+/* Brokered DMA: kernel-allocated frames for the session's device are
+   mapped into an explicit user VA with MMU_SHARED. The session (or
+   device teardown) owns the mapping and the frames; iovm returns the
+   frame base (the device-visible address for now; a private AMD-Vi
+   domain will assign the real IOVA). Fail closed unless the device
+   has a verified isolated domain. */
+int axdrv_session_dma_alloc(int pid, uint64_t handle, uint64_t pages,
+                            uint64_t user_va, uint64_t *iovm)
+{
+    if (pid <= 0 || handle < AXDRV_SESSION_HANDLE_BASE)
+        return -EBADF;
+    if (!pages || !user_va || !iovm)
+        return -EINVAL;
+
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBADF;
+    }
+    if (s->closed || !s->device)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+    /* Fail closed: the private AMD-Vi domain for the device must
+       be created and verified (command completion) first. */
+    if (!iommu_device_isolated(s->device) &&
+        iommu_device_attach_isolated(s->device) != 0)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+    if (!iommu_device_isolated(s->device))
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+    if ((user_va & (PAGE_SIZE - 1)) ||
+        user_va < USERSPACE_BASE ||
+        user_va >= 0x0000800000000000ULL ||
+        pages > (0x0000800000000000ULL - user_va) / PAGE_SIZE ||
+        !mmio_range_valid(user_va, pages * PAGE_SIZE))
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EINVAL;
+    }
+
+    struct axdrv_device *device = s->device;
+    struct axdrv_resource *r = axdrv_dma_alloc(device, pages);
+    if (!r)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENOMEM;
+    }
+    struct thread *t = sched_current();
+    if (!t || !t->mmu)
+    {
+        axdrv_dma_release(r);
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+
+    struct axdrv_dma_mapping *m =
+        (struct axdrv_dma_mapping *)kmalloc(sizeof(*m));
+    if (!m)
+    {
+        axdrv_dma_release(r);
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENOMEM;
+    }
+    memset(m, 0, sizeof(*m));
+    m->root = t->mmu;
+    m->virt = user_va;
+    m->phys_base = (uint64_t)(uintptr_t)r->handle;
+    m->pages = pages;
+    m->resource = r;
+
+    /* Map the frames into the device's private AMD-Vi domain and
+       report the domain-assigned iova. */
+    uint64_t iova = 0;
+    if (iommu_domain_map_iova(device, m->phys_base,
+                              m->pages * PAGE_SIZE, &iova) != 0)
+    {
+        axdrv_dma_release(r);
+        kfree(m);
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+
+    int rc = 0;
+    for (uint64_t i = 0; i < pages && rc == 0; i++)
+    {
+        uint64_t va = m->virt + i * PAGE_SIZE;
+        if (vmm_virt_entry_in(t->mmu, va) & 1ULL)
+        {
+            rc = -EEXIST;
+            break;
+        }
+        if (vmm_map_page_in(t->mmu, va, m->phys_base + i * PAGE_SIZE,
+                            MMU_USER | MMU_WRITE | MMU_NX | MMU_UNCACHED |
+                            MMU_SHARED) < 0)
+            rc = -ENOMEM;
+    }
+    if (rc != 0)
+    {
+        for (uint64_t i = 0; i < pages; i++)
+            (void)vmm_unmap_page_in(t->mmu,
+                                    m->virt + i * PAGE_SIZE);
+        axdrv_dma_release(r);
+        kfree(m);
+        spin_unlock_irq(&s_session_lock, flags);
+        return rc;
+    }
+
+    m->next = s->dma_mappings;
+    s->dma_mappings = m;
+    *iovm = iova;
+    spin_unlock_irq(&s_session_lock, flags);
+    return 0;
+}
+
+int axdrv_session_dma_free(int pid, uint64_t handle, uint64_t user_va)
+{
+    if (pid <= 0 || handle < AXDRV_SESSION_HANDLE_BASE || !user_va)
+        return -EBADF;
+
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBADF;
+    }
+    struct axdrv_dma_mapping **link = &s->dma_mappings;
+    while (*link && (*link)->virt != user_va)
+        link = &(*link)->next;
+    if (!*link)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENOENT;
+    }
+    struct axdrv_dma_mapping *m = *link;
+    *link = m->next;
+    for (uint64_t i = 0; i < m->pages; i++)
+        (void)vmm_unmap_page_in(m->root, m->virt + i * PAGE_SIZE);
+    if (m->resource && m->resource->state == AXDRV_RESOURCE_IN_USE)
+        axdrv_dma_release(m->resource);
+    m->resource = 0;
+    /* Remove the frames from the device's private AMD-Vi domain. */
+    if (s->device)
+        (void)iommu_domain_unmap_iova(s->device, m->phys_base,
+                                       m->pages * PAGE_SIZE);
+    kfree(m);
+    spin_unlock_irq(&s_session_lock, flags);
+    return 0;
+}
+
 int axdrv_session_irq_subscribe(int pid, uint64_t handle)
 {
     if (pid <= 0)
@@ -630,6 +845,7 @@ void axdrv_session_device_removed(struct axdrv_device *dev)
         if (s->device != dev)
             continue;
         session_revoke_mappings_locked(s);
+        session_revoke_dma_mappings_locked(s);
         (void)session_irq_release_locked(s);
         if (s->event_count == AXDRV_SESSION_EVENT_CAPACITY)
         {

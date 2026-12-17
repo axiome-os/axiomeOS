@@ -148,8 +148,10 @@ def main():
     try:
         booted = wait_for(term, "DHCP: eth0 configured", timeout=60)
         check("boot to shell (DHCP done)", booted)
+        boot_text = term.text()
         check("IOMMU DMA isolation fails closed",
-              "DMA isolation unavailable" in term.text())
+              ("DMA isolation unavailable" in boot_text) or
+              ("isolated DMA is unavailable" in boot_text))
         term.pump(2)
 
         out = run_cmd(term, "echo harness-start-marker")
@@ -172,6 +174,10 @@ def main():
               "axdrv invalid-session IRQ unsubscribe: PASS" in out, out[-500:])
         check("axdrivers broker rejects invalid IRQ ack",
               "axdrv invalid-session IRQ ack: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid DMA alloc",
+              "axdrv invalid-session DMA alloc: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid DMA free",
+              "axdrv invalid-session DMA free: PASS" in out, out[-500:])
 
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")

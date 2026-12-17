@@ -78,6 +78,20 @@ int axdrv_session_irq_ack(uint64_t session)
                             0, 0, 0, 0, 0);
 }
 
+int64_t axdrv_dma_alloc(int64_t session, uint64_t pages, void *user_va)
+{
+    return (int64_t)ax_syscall6(SYS_AXDRV_DMA_ALLOC, (long)session,
+                                (long)pages, (long)user_va,
+                                0, 0, 0);
+}
+
+int axdrv_dma_free(int64_t session, void *user_va)
+{
+    return (int)ax_syscall6(SYS_AXDRV_DMA_FREE, (long)session,
+                            (long)user_va,
+                            0, 0, 0, 0);
+}
+
 int open(const char *path, int flags)
 {
     return (int)ax_syscall6(SYS_OPEN, (long)path, (long)flags, 0, 0, 0, 0);

@@ -22,7 +22,7 @@ struct axdrv_device {
     enum axdrv_state state;
     struct axdrv_driver *driver;
     void *bus_device;      /* bus-specific representation, e.g. pci_device */
-    struct axdrv_resource *resources;
+    struct axdrv_resource **resources;
     size_t resource_count;
     /* PID holding an exclusive userspace-driver session, 0 if free, -1
        while a kernel driver is claiming/probing the device. */

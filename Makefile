@@ -419,6 +419,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/kernel_net_util_test \
 	$(BUILD_DIR)/tests/kernel_layout_test \
 	$(BUILD_DIR)/tests/acpi_s5_test \
+	$(BUILD_DIR)/tests/acpi_ivrs_test \
+	$(BUILD_DIR)/tests/amd_vi_test \
 	$(BUILD_DIR)/tests/dynlink_regress_test \
 	$(BUILD_DIR)/tests/axfs2_format_test \
 	$(BUILD_DIR)/tests/axfs2_volume_test \
@@ -484,6 +486,16 @@ $(BUILD_DIR)/tests/kernel_layout_test: tests/kernel_layout_test.c kernel/elf.h k
 $(BUILD_DIR)/tests/acpi_s5_test: tests/acpi_s5_test.c kernel/acpi.h kernel/acpi_s5.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
+
+$(BUILD_DIR)/tests/acpi_ivrs_test: tests/acpi_ivrs_test.c kernel/acpi.c kernel/acpi.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections \
+		$(KERNEL_INC) -Wl,--gc-sections -o $@ $< kernel/acpi.c
+
+# AMD-Vi pure encoding/page-table helpers (frame allocation injected).
+$(BUILD_DIR)/tests/amd_vi_test: tests/amd_vi_test.c kernel/amd_vi.c kernel/amd_vi.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $^
 
 # AXFS2 format layout: CRC-64, fixed structure sizes/offsets, and
 # superblock validation. The format core lives in fs/axfs2/format.

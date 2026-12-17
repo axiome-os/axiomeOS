@@ -156,6 +156,8 @@ int axdrv_session_mmio_unmap(uint64_t session, void *address);
 int axdrv_session_irq_subscribe(uint64_t session);
 int axdrv_session_irq_unsubscribe(uint64_t session);
 int axdrv_session_irq_ack(uint64_t session);
+int64_t axdrv_dma_alloc(int64_t session, uint64_t pages, void *user_va);
+int axdrv_dma_free(int64_t session, void *user_va);
 
 long sys_getpid(void);
 long sys_fork(void);
