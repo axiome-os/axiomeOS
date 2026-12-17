@@ -4,10 +4,11 @@
 #include <stdint.h>
 #include <axdrivers/resource.h>
 
-/* Allocate `pages` physical frames, map them as DMA (vmm_mmap_phys)
-   and return the new resource record (registered in the global
-   registry). Returns 0 on failure. */
-struct axdrv_resource *axdrv_dma_alloc(uint64_t pages);
+/* Allocate DMA backing only for a device attached to a verified isolated
+   IOMMU domain. Until the kernel IOMMU backend can prove that isolation, this
+   function fails closed and returns 0. */
+struct axdrv_resource *axdrv_dma_alloc(struct axdrv_device *device,
+                                       uint64_t pages);
 
 /* Release a DMA resource: unmap the virtual range and free the
    frames. Destroys the record. */

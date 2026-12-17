@@ -2,9 +2,13 @@
 #include <axdrivers/dma.h>
 #include "pmm.h"
 #include "vmm.h"
+#include "iommu.h"
 
-struct axdrv_resource *axdrv_dma_alloc(uint64_t pages)
+struct axdrv_resource *axdrv_dma_alloc(struct axdrv_device *device,
+                                       uint64_t pages)
 {
+    if (!device || !iommu_device_isolated(device) || pages == 0)
+        return 0;
     struct axdrv_resource *r = axdrv_resource_find_in_use(
         AXDRV_RESOURCE_DMA, 0, pages);
     if (r)

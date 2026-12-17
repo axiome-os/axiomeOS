@@ -148,6 +148,8 @@ def main():
     try:
         booted = wait_for(term, "DHCP: eth0 configured", timeout=60)
         check("boot to shell (DHCP done)", booted)
+        check("IOMMU DMA isolation fails closed",
+              "DMA isolation unavailable" in term.text())
         term.pump(2)
 
         out = run_cmd(term, "echo harness-start-marker")
