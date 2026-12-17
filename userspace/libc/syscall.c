@@ -28,6 +28,18 @@ long ax_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6)
     return ret;
 }
 
+int64_t axdrv_session_open(uint64_t device_id)
+{
+    return (int64_t)ax_syscall6(SYS_AXDRV_SESSION_OPEN, (long)device_id,
+                                0, 0, 0, 0, 0);
+}
+
+int axdrv_session_close(uint64_t session)
+{
+    return (int)ax_syscall6(SYS_AXDRV_SESSION_CLOSE, (long)session,
+                            0, 0, 0, 0, 0);
+}
+
 int open(const char *path, int flags)
 {
     return (int)ax_syscall6(SYS_OPEN, (long)path, (long)flags, 0, 0, 0, 0);

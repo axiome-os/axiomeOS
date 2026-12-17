@@ -146,6 +146,8 @@ int mount(int fstype, const char *mountpoint, int dev);
 int umount(const char *mountpoint);
 int mkfifo(const char *path);
 long driver_rescan(void);
+int64_t axdrv_session_open(uint64_t device_id);
+int axdrv_session_close(uint64_t session);
 
 long sys_getpid(void);
 long sys_fork(void);

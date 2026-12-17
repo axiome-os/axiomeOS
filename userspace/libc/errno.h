@@ -19,9 +19,11 @@ extern int errno;
 #define ECHILD 10
 #define EAGAIN 11
 #define EIO    5
+#define EBUSY  16
 #define E2BIG  7
 #define EXDEV  18
 #define ENOSPC 28
+#define ENODEV 19
 #define ESPIPE 29
 #define EROFS  30
 #define ELOOP  40

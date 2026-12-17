@@ -38,4 +38,9 @@ int axdrv_user_run(const struct axdrv_user_transport *transport,
                    const struct axdrv_user_driver_ops *ops,
                    void *driver_context, uint64_t device_id);
 
+/* Open and close a brokered session for an enumerated device. On failure,
+   the libc wrappers return -1 and set errno. */
+int64_t axdrv_session_open(uint64_t device_id);
+int axdrv_session_close(uint64_t session);
+
 #endif

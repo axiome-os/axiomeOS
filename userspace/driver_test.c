@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "syscall.h"
+#include "errno.h"
 
 int main(void)
 {
@@ -56,6 +57,17 @@ int main(void)
     printf("\n--- driver_rescan (12.9) ---\n");
     driver_rescan();
     printf("driver_rescan done\n");
+
+    /* A non-existent PCI identity must not produce a session handle. */
+    errno = 0;
+    int64_t session = axdrv_session_open(0xFFFFFFFFFFFFFFFFULL);
+    printf("axdrv missing-device open: %s\n",
+           session == -1 && errno == ENODEV ? "PASS" : "FAIL");
+
+    errno = 0;
+    int close_result = axdrv_session_close(0);
+    printf("axdrv invalid-session close: %s\n",
+           close_result == -1 && errno == EBADF ? "PASS" : "FAIL");
 
     printf("\ndriver_test: done\n");
     sys_exit(0);

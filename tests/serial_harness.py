@@ -153,6 +153,12 @@ def main():
         out = run_cmd(term, "echo harness-start-marker")
         check("shell responsive", "harness-start-marker" in out)
 
+        out = run_cmd(term, "driver_test", wait=20)
+        check("axdrivers broker rejects missing device",
+              "axdrv missing-device open: PASS" in out, out[-500:])
+        check("axdrivers broker rejects foreign session handle",
+              "axdrv invalid-session close: PASS" in out, out[-500:])
+
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")
         check("touch new file", "cannot touch" not in out, out[-200:])

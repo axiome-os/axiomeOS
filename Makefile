@@ -129,7 +129,8 @@ USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
-	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel
+	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
+	-I$(REPO_ROOT)/axdrivers/include
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 LIBC_CFLAGS := $(USER_BASE_CFLAGS)
@@ -140,7 +141,8 @@ CRT0_OBJ := $(BUILD_DIR)/user_crt0.o
 # changes (syscall.h stat layout, util.h ax_strerror, errno.h additions)
 # silently leave stale objects linked into the ELFs.
 USER_HEADERS := $(wildcard userspace/libc/*.h userspace/*.h \
-	userspace/libaxw/*.h userspace/libaluminium/*.h userspace/axmui/*.h)
+	userspace/libaxw/*.h axdrivers/include/axdrivers/*.h \
+	userspace/libaluminium/*.h userspace/axmui/*.h)
 
 LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/stdlib.c userspace/libc/stdio.c \

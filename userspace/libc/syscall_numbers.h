@@ -159,7 +159,11 @@
 #define SYS_SHM_STAT      104 /* shm_stat(id, pages*, owner_pid*): segment info */
 #define SYS_SHM_DETACH    105 /* shm_detach(id): unmap + drop attach ref */
 
-#define __SYS_LAST       106   /* one past the highest number */
+/* axdrivers userspace broker */
+#define SYS_AXDRV_SESSION_OPEN  106 /* (device_id) -> opaque session handle */
+#define SYS_AXDRV_SESSION_CLOSE 107 /* (session_handle) -> 0 */
+
+#define __SYS_LAST       108   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

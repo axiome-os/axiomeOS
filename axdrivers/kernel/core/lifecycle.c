@@ -1,4 +1,5 @@
 #include "axdrv_core.h"
+#include "../broker/broker.h"
 #include "slab.h"
 #include "string.h"
 
@@ -25,6 +26,7 @@ void axdrv_device_destroy(struct axdrv_device *dev)
 {
     if (!dev)
         return;
+    axdrv_session_device_removed(dev);
     if (dev->driver && dev->driver->ops && dev->driver->ops->remove)
         dev->driver->ops->remove(dev);
     /* Release the device's resources (unmap/unregister/free the

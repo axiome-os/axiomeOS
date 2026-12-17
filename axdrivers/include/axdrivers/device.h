@@ -24,6 +24,9 @@ struct axdrv_device {
     void *bus_device;      /* bus-specific representation, e.g. pci_device */
     struct axdrv_resource *resources;
     size_t resource_count;
+    /* PID holding an exclusive userspace-driver session, 0 if free, -1
+       while a kernel driver is claiming/probing the device. */
+    int userspace_owner_pid;
     void *driver_data;
     struct axdrv_device *parent;
     struct axdrv_device *next;
