@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <axdrivers/abi.h>
 
 long ax_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6);
 
@@ -148,6 +149,7 @@ int mkfifo(const char *path);
 long driver_rescan(void);
 int64_t axdrv_session_open(uint64_t device_id);
 int axdrv_session_close(uint64_t session);
+int axdrv_session_event_wait(uint64_t session, struct axdrv_event *event);
 
 long sys_getpid(void);
 long sys_fork(void);

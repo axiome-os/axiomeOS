@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "syscall.h"
 #include "errno.h"
+#include <axdrivers/user.h>
 
 int main(void)
 {
@@ -68,6 +69,12 @@ int main(void)
     int close_result = axdrv_session_close(0);
     printf("axdrv invalid-session close: %s\n",
            close_result == -1 && errno == EBADF ? "PASS" : "FAIL");
+
+    struct axdrv_event event;
+    errno = 0;
+    int wait_result = axdrv_session_event_wait(0, &event);
+    printf("axdrv invalid-session event wait: %s\n",
+           wait_result == -1 && errno == EBADF ? "PASS" : "FAIL");
 
     printf("\ndriver_test: done\n");
     sys_exit(0);

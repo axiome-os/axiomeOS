@@ -165,7 +165,8 @@ LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
-	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel
+	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
+	-I$(REPO_ROOT)/axdrivers/include
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 userspace: $(USER_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL)

@@ -21,7 +21,7 @@ int axdrv_user_run(const struct axdrv_user_transport *transport,
         started = 1;
         for (;;)
         {
-            struct axdrv_user_event event = {0};
+            struct axdrv_event event = {0};
             rc = transport->wait(transport->context, &event,
                                  AXDRV_USER_WAIT_FOREVER);
             if (rc < 0)
@@ -31,7 +31,7 @@ int axdrv_user_run(const struct axdrv_user_transport *transport,
                 rc = -1;
                 break;
             }
-            if (event.type == AXDRV_USER_EVENT_STOP)
+            if (event.type == AXDRV_EVENT_DEVICE_REMOVED)
             {
                 rc = 0;
                 break;

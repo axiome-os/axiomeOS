@@ -158,6 +158,8 @@ def main():
               "axdrv missing-device open: PASS" in out, out[-500:])
         check("axdrivers broker rejects foreign session handle",
               "axdrv invalid-session close: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid event session",
+              "axdrv invalid-session event wait: PASS" in out, out[-500:])
 
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")

@@ -2,6 +2,7 @@
 #include "errno.h"
 #include "utime.h"
 #include <stddef.h>
+#include <axdrivers/abi.h>
 
 long ax_syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6)
 {
@@ -38,6 +39,12 @@ int axdrv_session_close(uint64_t session)
 {
     return (int)ax_syscall6(SYS_AXDRV_SESSION_CLOSE, (long)session,
                             0, 0, 0, 0, 0);
+}
+
+int axdrv_session_event_wait(uint64_t session, struct axdrv_event *event)
+{
+    return (int)ax_syscall6(SYS_AXDRV_EVENT_WAIT, (long)session,
+                            (long)event, 0, 0, 0, 0);
 }
 
 int open(const char *path, int flags)

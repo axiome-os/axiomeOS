@@ -2,6 +2,7 @@
 #define AXDRV_KERNEL_BROKER_H
 
 #include <stdint.h>
+#include <axdrivers/abi.h>
 
 struct axdrv_device;
 
@@ -9,6 +10,10 @@ struct axdrv_device;
    the owning PID. */
 int axdrv_session_open(int pid, uint64_t device_id, uint64_t *handle);
 int axdrv_session_close(int pid, uint64_t handle);
+int axdrv_session_event_wait(int pid, uint64_t handle,
+                             struct axdrv_event *event);
+int axdrv_session_event_post(struct axdrv_device *dev,
+                             const struct axdrv_event *event);
 void axdrv_session_close_all(int pid);
 void axdrv_session_device_removed(struct axdrv_device *dev);
 

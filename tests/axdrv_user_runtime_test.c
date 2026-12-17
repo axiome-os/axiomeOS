@@ -9,7 +9,7 @@ struct fake_transport {
     unsigned int next_event;
     int fail_open;
     int fail_wait;
-    struct axdrv_user_event events[3];
+    struct axdrv_event events[3];
 };
 
 struct fake_driver {
@@ -29,7 +29,7 @@ static int fake_open(void *context, uint64_t device_id)
     return transport->fail_open ? -7 : 0;
 }
 
-static int fake_wait(void *context, struct axdrv_user_event *event,
+static int fake_wait(void *context, struct axdrv_event *event,
                      uint32_t timeout_ms)
 {
     struct fake_transport *transport = context;
@@ -58,11 +58,12 @@ static int fake_start(void *context, uint64_t device_id)
     return driver->fail_start ? -9 : 0;
 }
 
-static int fake_event(void *context, const struct axdrv_user_event *event)
+static int fake_event(void *context, const struct axdrv_event *event)
 {
     struct fake_driver *driver = context;
     driver->event_count++;
-    if (event->type != 2 || event->size != sizeof(uint64_t) ||
+    if (event->type != AXDRV_EVENT_USER_BASE ||
+        event->size != sizeof(uint64_t) ||
         event->data[0] != 0x1234)
         return -1;
     return driver->fail_event ? -10 : 0;
@@ -77,10 +78,10 @@ static void fake_stop(void *context)
 static void init_fake(struct fake_transport *transport)
 {
     memset(transport, 0, sizeof(*transport));
-    transport->events[0].type = 2;
+    transport->events[0].type = AXDRV_EVENT_USER_BASE;
     transport->events[0].size = sizeof(uint64_t);
     transport->events[0].data[0] = 0x1234;
-    transport->events[1].type = AXDRV_USER_EVENT_STOP;
+    transport->events[1].type = AXDRV_EVENT_DEVICE_REMOVED;
 }
 
 int main(void)
