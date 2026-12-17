@@ -76,6 +76,18 @@ int main(void)
     printf("axdrv invalid-session event wait: %s\n",
            wait_result == -1 && errno == EBADF ? "PASS" : "FAIL");
 
+    errno = 0;
+    int map_result = axdrv_session_mmio_map(
+        0, 0, 0, 4096, (void *)(uintptr_t)0x10000000000ULL);
+    printf("axdrv invalid-session MMIO map: %s\n",
+           map_result == -1 && errno == EBADF ? "PASS" : "FAIL");
+
+    errno = 0;
+    int unmap_result = axdrv_session_mmio_unmap(
+        0, (void *)(uintptr_t)0x10000000000ULL);
+    printf("axdrv invalid-session MMIO unmap: %s\n",
+           unmap_result == -1 && errno == EBADF ? "PASS" : "FAIL");
+
     printf("\ndriver_test: done\n");
     sys_exit(0);
     return 0;

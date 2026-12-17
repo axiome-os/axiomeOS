@@ -47,6 +47,19 @@ int axdrv_session_event_wait(uint64_t session, struct axdrv_event *event)
                             (long)event, 0, 0, 0, 0);
 }
 
+int axdrv_session_mmio_map(uint64_t session, unsigned int bar, uint64_t offset,
+                           uint64_t length, void *address)
+{
+    return (int)ax_syscall6(SYS_AXDRV_MMIO_MAP, (long)session, (long)bar,
+                            (long)offset, (long)length, (long)address, 0);
+}
+
+int axdrv_session_mmio_unmap(uint64_t session, void *address)
+{
+    return (int)ax_syscall6(SYS_AXDRV_MMIO_UNMAP, (long)session,
+                            (long)address, 0, 0, 0, 0);
+}
+
 int open(const char *path, int flags)
 {
     return (int)ax_syscall6(SYS_OPEN, (long)path, (long)flags, 0, 0, 0, 0);

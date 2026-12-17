@@ -160,6 +160,10 @@ def main():
               "axdrv invalid-session close: PASS" in out, out[-500:])
         check("axdrivers broker rejects invalid event session",
               "axdrv invalid-session event wait: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid MMIO map",
+              "axdrv invalid-session MMIO map: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid MMIO unmap",
+              "axdrv invalid-session MMIO unmap: PASS" in out, out[-500:])
 
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")

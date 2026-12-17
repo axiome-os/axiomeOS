@@ -163,8 +163,10 @@
 #define SYS_AXDRV_SESSION_OPEN  106 /* (device_id) -> opaque session handle */
 #define SYS_AXDRV_SESSION_CLOSE 107 /* (session_handle) -> 0 */
 #define SYS_AXDRV_EVENT_WAIT    108 /* (session_handle, struct axdrv_event *) */
+#define SYS_AXDRV_MMIO_MAP      109 /* (session, bar, offset, length, user_va) */
+#define SYS_AXDRV_MMIO_UNMAP    110 /* (session, user_va) */
 
-#define __SYS_LAST       109   /* one past the highest number */
+#define __SYS_LAST       111   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

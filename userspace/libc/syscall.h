@@ -150,6 +150,9 @@ long driver_rescan(void);
 int64_t axdrv_session_open(uint64_t device_id);
 int axdrv_session_close(uint64_t session);
 int axdrv_session_event_wait(uint64_t session, struct axdrv_event *event);
+int axdrv_session_mmio_map(uint64_t session, unsigned int bar, uint64_t offset,
+                           uint64_t length, void *address);
+int axdrv_session_mmio_unmap(uint64_t session, void *address);
 
 long sys_getpid(void);
 long sys_fork(void);

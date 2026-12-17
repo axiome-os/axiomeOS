@@ -6,10 +6,21 @@
 #include "security.h"
 #include "sched.h"
 #include "string.h"
+#include "pci.h"
+#include "vmm.h"
 
 #define AXDRV_SESSION_HANDLE_BASE 0x4158445200000000ULL
 #define AXDRV_SESSION_EVENT_CAPACITY 32u
 #define AXDRV_SESSION_LIMIT 32u
+#define AXDRV_MMIO_MAX_PAGES 4096u
+
+struct axdrv_mmio_mapping {
+    struct mmu_root *root;
+    uint64_t virt;
+    uint64_t phys;
+    uint64_t pages;
+    struct axdrv_mmio_mapping *next;
+};
 
 struct axdrv_session {
     uint64_t handle;
@@ -24,6 +35,7 @@ struct axdrv_session {
     int detached;
     int free_on_close;
     struct thread *pending_wake;
+    struct axdrv_mmio_mapping *mappings;
     struct axdrv_session *next;
 };
 
@@ -31,6 +43,33 @@ static spinlock_t s_session_lock = SPINLOCK_INIT;
 static struct axdrv_session *s_sessions;
 static uint64_t s_next_handle = AXDRV_SESSION_HANDLE_BASE;
 static uint32_t s_session_count;
+
+static void mmio_mapping_revoke(struct axdrv_mmio_mapping *m)
+{
+    for (uint64_t i = 0; i < m->pages; i++)
+    {
+        uint64_t va = m->virt + i * PAGE_SIZE;
+        uint64_t entry = vmm_virt_entry_in(m->root, va);
+        /* munmap() may already have removed this grant and reused its VA.
+           Never revoke a replacement mapping owned by the process. */
+        if ((entry & 1ULL) && (entry & (1ULL << 9)) &&
+            vmm_virt_to_phys_in(m->root, va) == m->phys + i * PAGE_SIZE)
+            (void)vmm_unmap_page_in(m->root, va);
+    }
+}
+
+static void session_revoke_mappings_locked(struct axdrv_session *s)
+{
+    struct axdrv_mmio_mapping *m = s->mappings;
+    s->mappings = 0;
+    while (m)
+    {
+        struct axdrv_mmio_mapping *next = m->next;
+        mmio_mapping_revoke(m);
+        kfree(m);
+        m = next;
+    }
+}
 
 static struct axdrv_session *session_find_locked(int pid, uint64_t handle)
 {
@@ -101,6 +140,7 @@ static int session_close_locked(int pid, uint64_t handle,
         if (s->owner_pid == pid && s->handle == handle)
         {
             *link = s->next;
+            session_revoke_mappings_locked(s);
             if (s->device)
                 (void)__sync_bool_compare_and_swap(
                     &s->device->userspace_owner_pid, pid, 0);
@@ -156,6 +196,7 @@ void axdrv_session_close_all(int pid)
             continue;
         }
         *link = s->next;
+        session_revoke_mappings_locked(s);
         if (s->device)
             (void)__sync_bool_compare_and_swap(
                 &s->device->userspace_owner_pid, pid, 0);
@@ -281,6 +322,123 @@ int axdrv_session_event_post(struct axdrv_device *dev,
     return rc;
 }
 
+static int mmio_range_valid(uint64_t virt, uint64_t length)
+{
+    const uint64_t user_max = 0x0000800000000000ULL;
+    if (!length || (virt & (PAGE_SIZE - 1)) ||
+        (length & (PAGE_SIZE - 1)) || virt < USERSPACE_BASE ||
+        virt >= user_max || length > user_max - virt)
+        return 0;
+    return 1;
+}
+
+int axdrv_session_mmio_map(int pid, uint64_t handle, unsigned int bar,
+                           uint64_t offset, uint64_t length, uint64_t virt)
+{
+    if (pid <= 0 || bar >= 6 || (offset & (PAGE_SIZE - 1)) ||
+        !mmio_range_valid(virt, length) ||
+        length / PAGE_SIZE > AXDRV_MMIO_MAX_PAGES)
+        return -EINVAL;
+
+    struct axdrv_mmio_mapping *mapping =
+        (struct axdrv_mmio_mapping *)kmalloc(sizeof(*mapping));
+    if (!mapping)
+        return -ENOMEM;
+    memset(mapping, 0, sizeof(*mapping));
+
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    struct thread *t = sched_current();
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        kfree(mapping);
+        return -EBADF;
+    }
+    if (!t || !t->mmu || s->closed || !s->device ||
+        s->owner_pid != pid || s->device->bus != AXDRV_BUS_PCI ||
+        !s->device->bus_device)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        kfree(mapping);
+        return -ENODEV;
+    }
+
+    struct pci_device *pdev = (struct pci_device *)s->device->bus_device;
+    if (!pci_bar_is_mmio(pdev, (int)bar))
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        kfree(mapping);
+        return -EINVAL;
+    }
+    uint64_t phys = pci_bar_addr(pdev, (int)bar);
+    uint64_t size = pci_bar_size(pdev, (int)bar);
+    if (!phys || !size || offset > size || length > size - offset ||
+        phys > UINT64_MAX - offset || ((phys + offset) & (PAGE_SIZE - 1)))
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        kfree(mapping);
+        return -EINVAL;
+    }
+
+    uint64_t pages = length / PAGE_SIZE;
+    for (uint64_t i = 0; i < pages; i++)
+    {
+        uint64_t va = virt + i * PAGE_SIZE;
+        if (vmm_virt_entry_in(t->mmu, va) & 1ULL)
+        {
+            (void)vmm_unmap_range_in(t->mmu, virt, i);
+            spin_unlock_irq(&s_session_lock, flags);
+            kfree(mapping);
+            return -EEXIST;
+        }
+        if (vmm_map_page_in(t->mmu, va, phys + offset + i * PAGE_SIZE,
+                            MMU_USER | MMU_WRITE | MMU_NX | MMU_UNCACHED |
+                            MMU_SHARED) < 0)
+        {
+            (void)vmm_unmap_range_in(t->mmu, virt, i);
+            spin_unlock_irq(&s_session_lock, flags);
+            kfree(mapping);
+            return -ENOMEM;
+        }
+    }
+    mapping->root = t->mmu;
+    mapping->virt = virt;
+    mapping->phys = phys + offset;
+    mapping->pages = pages;
+    mapping->next = s->mappings;
+    s->mappings = mapping;
+    spin_unlock_irq(&s_session_lock, flags);
+    return 0;
+}
+
+int axdrv_session_mmio_unmap(int pid, uint64_t handle, uint64_t virt)
+{
+    if (pid <= 0)
+        return -EBADF;
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBADF;
+    }
+    struct axdrv_mmio_mapping **link = &s->mappings;
+    while (*link && (*link)->virt != virt)
+        link = &(*link)->next;
+    if (!*link)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENOENT;
+    }
+    struct axdrv_mmio_mapping *m = *link;
+    *link = m->next;
+    mmio_mapping_revoke(m);
+    spin_unlock_irq(&s_session_lock, flags);
+    kfree(m);
+    return 0;
+}
+
 void axdrv_session_device_removed(struct axdrv_device *dev)
 {
     if (!dev)
@@ -292,6 +450,7 @@ void axdrv_session_device_removed(struct axdrv_device *dev)
     {
         if (s->device != dev)
             continue;
+        session_revoke_mappings_locked(s);
         if (s->event_count == AXDRV_SESSION_EVENT_CAPACITY)
         {
             s->event_head =
