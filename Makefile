@@ -437,13 +437,17 @@ LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_time_test \
 	$(BUILD_DIR)/tests/libc_stdio_test
 
-TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test
+TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test $(BUILD_DIR)/tests/axdrv_user_runtime_test
 
 .PHONY: test test-hid
 
 test: $(TEST_BINS)
 	@set -e; for t in $(TEST_BINS); do echo "== $$t =="; $$t; done; \
 	echo "All tests passed."
+
+$(BUILD_DIR)/tests/axdrv_user_runtime_test: tests/axdrv_user_runtime_test.c axdrivers/userspace/libaxdrivers/runtime.c axdrivers/include/axdrivers/user.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/axdrivers/include -o $@ tests/axdrv_user_runtime_test.c axdrivers/userspace/libaxdrivers/runtime.c
 
 $(BUILD_DIR)/tests/hid_boot_test: tests/hid_boot_test.c kernel/hid_boot.c
 	@mkdir -p $(@D)
