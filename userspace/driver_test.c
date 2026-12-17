@@ -88,6 +88,20 @@ int main(void)
     printf("axdrv invalid-session MMIO unmap: %s\n",
            unmap_result == -1 && errno == EBADF ? "PASS" : "FAIL");
 
+    errno = 0;
+    int irq_result = axdrv_session_irq_subscribe(0);
+    printf("axdrv invalid-session IRQ subscribe: %s\n",
+           irq_result == -1 && errno == EBADF ? "PASS" : "FAIL");
+
+    errno = 0;
+    irq_result = axdrv_session_irq_unsubscribe(0);
+    printf("axdrv invalid-session IRQ unsubscribe: %s\n",
+           irq_result == -1 && errno == EBADF ? "PASS" : "FAIL");
+    errno = 0;
+    irq_result = axdrv_session_irq_ack(0);
+    printf("axdrv invalid-session IRQ ack: %s\n",
+           irq_result == -1 && errno == EBADF ? "PASS" : "FAIL");
+
     printf("\ndriver_test: done\n");
     sys_exit(0);
     return 0;

@@ -14,6 +14,7 @@ typedef uint64_t axdrv_resource_handle_t;
 typedef uint64_t axdrv_session_t;
 
 #define AXDRV_EVENT_DEVICE_REMOVED 1u
+#define AXDRV_EVENT_IRQ            2u
 #define AXDRV_EVENT_USER_BASE 0x100u
 #define AXDRV_EVENT_DATA_WORDS 4u
 

@@ -8,11 +8,14 @@
 #include "string.h"
 #include "pci.h"
 #include "vmm.h"
+#include "hal/cshim.h"
 
 #define AXDRV_SESSION_HANDLE_BASE 0x4158445200000000ULL
 #define AXDRV_SESSION_EVENT_CAPACITY 32u
 #define AXDRV_SESSION_LIMIT 32u
 #define AXDRV_MMIO_MAX_PAGES 4096u
+#define AXDRV_IRQ_LINES 16u
+#define AXDRV_IRQ_VECTOR_BASE 0x50u
 
 struct axdrv_mmio_mapping {
     struct mmu_root *root;
@@ -36,6 +39,8 @@ struct axdrv_session {
     int free_on_close;
     struct thread *pending_wake;
     struct axdrv_mmio_mapping *mappings;
+    int irq_line;
+    int irq_pending;
     struct axdrv_session *next;
 };
 
@@ -43,6 +48,39 @@ static spinlock_t s_session_lock = SPINLOCK_INIT;
 static struct axdrv_session *s_sessions;
 static uint64_t s_next_handle = AXDRV_SESSION_HANDLE_BASE;
 static uint32_t s_session_count;
+static uint32_t s_irq_subscribers[AXDRV_IRQ_LINES];
+
+static void broker_irq_handler(void *ctx, void *frame)
+{
+    (void)frame;
+    unsigned int irq = (unsigned int)(uintptr_t)ctx;
+    axdrv_session_irq_dispatch(irq);
+    hal_irq_eoi();
+}
+
+static int irq_line_supported(unsigned int irq)
+{
+    /* Legacy system lines owned by the kernel's timer, PS/2, RTC and UART
+       paths are not brokerable. PCI devices conventionally use 3-7, 9-11,
+       or 14-15. */
+    return irq < AXDRV_IRQ_LINES && irq != 0 && irq != 1 && irq != 2 &&
+           irq != 4 && irq != 8 && irq != 12;
+}
+
+static int session_irq_release_locked(struct axdrv_session *s)
+{
+    if (s->irq_line < 0 || (unsigned int)s->irq_line >= AXDRV_IRQ_LINES)
+        return 0;
+    unsigned int irq = (unsigned int)s->irq_line;
+    s->irq_line = -1;
+    if (!s_irq_subscribers[irq] || --s_irq_subscribers[irq] != 0)
+        return 0;
+    uint8_t vector = (uint8_t)(AXDRV_IRQ_VECTOR_BASE + irq);
+    hal_irq_mask((int)irq, 1);
+    (void)hal_irq_unregister(vector);
+    s->irq_pending = 0;
+    return 0;
+}
 
 static void mmio_mapping_revoke(struct axdrv_mmio_mapping *m)
 {
@@ -121,6 +159,7 @@ int axdrv_session_open(int pid, uint64_t device_id, uint64_t *handle)
     session->handle = next;
     session->owner_pid = pid;
     session->device = dev;
+    session->irq_line = -1;
     session->next = s_sessions;
     s_sessions = session;
     s_session_count++;
@@ -141,6 +180,7 @@ static int session_close_locked(int pid, uint64_t handle,
         {
             *link = s->next;
             session_revoke_mappings_locked(s);
+            (void)session_irq_release_locked(s);
             if (s->device)
                 (void)__sync_bool_compare_and_swap(
                     &s->device->userspace_owner_pid, pid, 0);
@@ -197,6 +237,7 @@ void axdrv_session_close_all(int pid)
         }
         *link = s->next;
         session_revoke_mappings_locked(s);
+        (void)session_irq_release_locked(s);
         if (s->device)
             (void)__sync_bool_compare_and_swap(
                 &s->device->userspace_owner_pid, pid, 0);
@@ -439,6 +480,144 @@ int axdrv_session_mmio_unmap(int pid, uint64_t handle, uint64_t virt)
     return 0;
 }
 
+int axdrv_session_irq_subscribe(int pid, uint64_t handle)
+{
+    if (pid <= 0)
+        return -EINVAL;
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBADF;
+    }
+    if (s->closed || !s->device || s->device->bus != AXDRV_BUS_PCI ||
+        !s->device->bus_device)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+    if (s->irq_line >= 0)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EEXIST;
+    }
+
+    struct pci_device *pdev = (struct pci_device *)s->device->bus_device;
+    unsigned int irq = pdev->irq;
+    if (!irq_line_supported(irq))
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENODEV;
+    }
+    /* Until the broker can coordinate acknowledgements across shared INTx
+       lines, keep each routed line exclusive. */
+    if (s_irq_subscribers[irq] != 0)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBUSY;
+    }
+    if (s_irq_subscribers[irq] == 0)
+    {
+        uint8_t vector = (uint8_t)(AXDRV_IRQ_VECTOR_BASE + irq);
+        if (hal_irq_register(vector, broker_irq_handler,
+                             (void *)(uintptr_t)irq) != 0)
+        {
+            spin_unlock_irq(&s_session_lock, flags);
+            return -EBUSY;
+        }
+        /* Route only after publishing the handler. */
+        hal_irq_route((int)irq, vector, 0);
+    }
+    s_irq_subscribers[irq]++;
+    s->irq_line = (int)irq;
+    spin_unlock_irq(&s_session_lock, flags);
+    return 0;
+}
+
+int axdrv_session_irq_unsubscribe(int pid, uint64_t handle)
+{
+    if (pid <= 0)
+        return -EINVAL;
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBADF;
+    }
+    if (s->irq_line < 0)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -ENOENT;
+    }
+    (void)session_irq_release_locked(s);
+    spin_unlock_irq(&s_session_lock, flags);
+    return 0;
+}
+
+int axdrv_session_irq_ack(int pid, uint64_t handle)
+{
+    if (pid <= 0)
+        return -EINVAL;
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    struct axdrv_session *s = session_find_locked(pid, handle);
+    if (!s)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EBADF;
+    }
+    if (s->irq_line < 0 || !s->irq_pending)
+    {
+        spin_unlock_irq(&s_session_lock, flags);
+        return -EAGAIN;
+    }
+    s->irq_pending = 0;
+    hal_irq_mask(s->irq_line, 0);
+    spin_unlock_irq(&s_session_lock, flags);
+    return 0;
+}
+
+void axdrv_session_irq_dispatch(unsigned int irq)
+{
+    if (irq >= AXDRV_IRQ_LINES)
+        return;
+    struct thread *wake[AXDRV_SESSION_LIMIT];
+    size_t wake_count = 0;
+    unsigned long flags = spin_lock_irq(&s_session_lock);
+    hal_irq_mask((int)irq, 1);
+    for (struct axdrv_session *s = s_sessions; s; s = s->next)
+    {
+        if (s->closed || !s->device || s->irq_line != (int)irq)
+            continue;
+        s->irq_pending = 1;
+        if (s->event_count == AXDRV_SESSION_EVENT_CAPACITY)
+        {
+            s->event_head =
+                (s->event_head + 1) % AXDRV_SESSION_EVENT_CAPACITY;
+            s->event_count--;
+        }
+        if (s->event_count < AXDRV_SESSION_EVENT_CAPACITY)
+        {
+            uint32_t tail =
+                (s->event_head + s->event_count) % AXDRV_SESSION_EVENT_CAPACITY;
+            memset(&s->events[tail], 0, sizeof(s->events[tail]));
+            s->events[tail].type = AXDRV_EVENT_IRQ;
+            s->events[tail].size = sizeof(uint64_t);
+            s->events[tail].data[0] = irq;
+            s->event_count++;
+        }
+        if (s->waiter && wake_count < AXDRV_SESSION_LIMIT)
+        {
+            wake[wake_count++] = s->waiter;
+            s->waiter = 0;
+        }
+    }
+    spin_unlock_irq(&s_session_lock, flags);
+    for (size_t i = 0; i < wake_count; i++)
+        sched_wake(wake[i]);
+}
+
 void axdrv_session_device_removed(struct axdrv_device *dev)
 {
     if (!dev)
@@ -451,6 +630,7 @@ void axdrv_session_device_removed(struct axdrv_device *dev)
         if (s->device != dev)
             continue;
         session_revoke_mappings_locked(s);
+        (void)session_irq_release_locked(s);
         if (s->event_count == AXDRV_SESSION_EVENT_CAPACITY)
         {
             s->event_head =

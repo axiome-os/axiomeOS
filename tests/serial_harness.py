@@ -164,6 +164,12 @@ def main():
               "axdrv invalid-session MMIO map: PASS" in out, out[-500:])
         check("axdrivers broker rejects invalid MMIO unmap",
               "axdrv invalid-session MMIO unmap: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid IRQ subscribe",
+              "axdrv invalid-session IRQ subscribe: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid IRQ unsubscribe",
+              "axdrv invalid-session IRQ unsubscribe: PASS" in out, out[-500:])
+        check("axdrivers broker rejects invalid IRQ ack",
+              "axdrv invalid-session IRQ ack: PASS" in out, out[-500:])
 
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")

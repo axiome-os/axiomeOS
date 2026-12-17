@@ -60,6 +60,24 @@ int axdrv_session_mmio_unmap(uint64_t session, void *address)
                             (long)address, 0, 0, 0, 0);
 }
 
+int axdrv_session_irq_subscribe(uint64_t session)
+{
+    return (int)ax_syscall6(SYS_AXDRV_IRQ_SUBSCRIBE, (long)session,
+                            0, 0, 0, 0, 0);
+}
+
+int axdrv_session_irq_unsubscribe(uint64_t session)
+{
+    return (int)ax_syscall6(SYS_AXDRV_IRQ_UNSUBSCRIBE, (long)session,
+                            0, 0, 0, 0, 0);
+}
+
+int axdrv_session_irq_ack(uint64_t session)
+{
+    return (int)ax_syscall6(SYS_AXDRV_IRQ_ACK, (long)session,
+                            0, 0, 0, 0, 0);
+}
+
 int open(const char *path, int flags)
 {
     return (int)ax_syscall6(SYS_OPEN, (long)path, (long)flags, 0, 0, 0, 0);

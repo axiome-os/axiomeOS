@@ -15,6 +15,10 @@ int axdrv_session_event_wait(int pid, uint64_t handle,
 int axdrv_session_mmio_map(int pid, uint64_t handle, unsigned int bar,
                            uint64_t offset, uint64_t length, uint64_t virt);
 int axdrv_session_mmio_unmap(int pid, uint64_t handle, uint64_t virt);
+int axdrv_session_irq_subscribe(int pid, uint64_t handle);
+int axdrv_session_irq_unsubscribe(int pid, uint64_t handle);
+int axdrv_session_irq_ack(int pid, uint64_t handle);
+void axdrv_session_irq_dispatch(unsigned int irq);
 int axdrv_session_event_post(struct axdrv_device *dev,
                              const struct axdrv_event *event);
 void axdrv_session_close_all(int pid);
