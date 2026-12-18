@@ -37,10 +37,13 @@ retain-mode system that looks like the web but renders natively.
 ## Layout
 
 ```
-kernel/userspace/axmui/axmui.h   ← single header (header-only, like axgui.h)
+userspace/axmui/axmui.h   ← declarations (types, structs, public prototypes)
+userspace/axmui/axmui.c   ← implementation, built into userspace/axmui.sl
 ```
 
-Header-only so every `USER_PROGS` links it with no Makefile churn. Internals:
+The toolkit is a separate `.sl` module (`userspace/axmui.sl`); user programs
+get it through DT_NEEDED only when they consume its symbols (the user-ELF
+link uses `--as-needed`). Internals:
 
 * **CSS sheet** — `axmui_sheet` with `axmui_rule[NRULES]`; `axmui_css_parse`
   splits `selector{ decl; }`, expands comma groups, detects `:hover`/`:active`/`:focus`.
@@ -132,7 +135,7 @@ the same path Gallium `softpipe` would use.
 
 ## Further reading
 
-* `kernel/userspace/axmui/axmui.h` — implementation (search `axmui_`).
+* `userspace/axmui/axmui.c` — implementation (search `axmui_`).
 * `kernel/wm_abi.h` — SHM header + `WM_EV_*` ABI.
 * `kernel/userspace/axclient.h` — attach + seqlock helpers.
 * `ports/aluminium/README.md` — Aluminium graphics API, replacing the Mesa
