@@ -23,3 +23,6 @@ DOCS/NESTED.TXT
 osdev_wiki/
 
 include/bootsplash_assets.h
+
+# Python bytecode
+__pycache__/
