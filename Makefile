@@ -455,11 +455,15 @@ LIBC_TESTS := \
 
 TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test
 
-.PHONY: test test-hid
+.PHONY: test test-hid test-deploy
 
 test: $(TEST_BINS)
 	@set -e; for t in $(TEST_BINS); do echo "== $$t =="; $$t; done; \
 	echo "All tests passed."
+
+# Host-side tests for the deployment utilities (aximage/axdeploy/axupdate).
+test-deploy:
+	$(PYTHON) -m unittest discover -s tools/deploy -p 'test_*.py' -v
 
 $(BUILD_DIR)/tests/hid_boot_test: tests/hid_boot_test.c kernel/hid_boot.c
 	@mkdir -p $(@D)
