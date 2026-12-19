@@ -5,7 +5,8 @@ Host-side tools implementing the deployment architecture described in
 compiler:
 
 ```sh
-make deploy          # builds build/deploy/aximage, axdeploy, axupdate
+make deploy          # builds build/deploy/aximage, axupdate, axdeploy
+make aximage         # stages the filesystem and builds build/axiome.aximage
 ./build/deploy/aximage build --root STAGE --output out.aximage
 ./build/deploy/aximage verify out.aximage
 ./build/deploy/axdeploy list-disks
@@ -20,6 +21,24 @@ make deploy          # builds build/deploy/aximage, axdeploy, axupdate
 
 Run the host-side tests with `make test` (the deployment tests are part of
 `TEST_BINS`) or `make test-deploy` (the deployment test binaries only).
+
+## Building an .aximage from the filesystem
+
+`make aximage` stages the axiomeOS filesystem from `root_manifest.txt`
+(via the `tools/stage_fs` host tool) and builds `build/axiome.aximage`
+with the `aximage` CLI:
+
+```sh
+make aximage RELEASE=0.1.0
+```
+
+The release defaults to `0.1.0`; override it with `RELEASE=...`.
+The staging step reads `bin:` sources from the repository (userspace ELFs,
+kernel modules, config files), copies `kernel.elf` and
+`BOOTX64.EFI` into `boot/`, writes `metadata/version` and
+`manifest.json`, and places the manifest paths under `system/`
+(`boot/` itself maps to the top-level `boot/`). The stage directory
+(`build/stage`) is recreated on every `make aximage` run.
 
 ## Implemented pieces
 
@@ -62,9 +81,10 @@ of the installed image:
 
 * Compatibility checks (architecture must match; the update must not
   require a newer minimum than the installed release).
-* Ownership policy: files under `boot/` and non-preserved paths under
-  `system/` are replaced; `system/etc/`, `system/home/`,
-  `system/var/`, and `system/tmp/` are preserved.
+* Ownership policy: files under `boot/` and non-preserved paths are
+  replaced; the paths under `system/System/Configuration/`,
+  `system/Users/`, and `system/System/Variable/` (the VFS alias
+  targets for `/etc`, `/home`, and `/var`) are preserved.
 * Critical files scheduled for replacement are backed up outside the
   staging tree, and an update journal (`update.journal`) records the
   previous/target version, the scheduled files, and the current stage.

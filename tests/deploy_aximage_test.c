@@ -32,7 +32,7 @@ static void make_staging(const char *root)
     mkdir(path, 0755);
     snprintf(path, sizeof(path), "%s/system", root);
     mkdir(path, 0755);
-    snprintf(path, sizeof(path), "%s/system/bin", root);
+    snprintf(path, sizeof(path), "%s/system/Binaries", root);
     mkdir(path, 0755);
     snprintf(path, sizeof(path), "%s/metadata", root);
     mkdir(path, 0755);
@@ -59,7 +59,7 @@ static void make_staging(const char *root)
     snprintf(path, sizeof(path), "%s/boot/kernel.elf", root);
     write_file(path, k, strlen(k));
     const char *i = "#!/bin/sh\n";
-    snprintf(path, sizeof(path), "%s/system/bin/init", root);
+    snprintf(path, sizeof(path), "%s/system/Binaries/init", root);
     write_file(path, i, strlen(i));
 }
 

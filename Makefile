@@ -56,6 +56,11 @@ export CC CXX AS LD
 DEV ?= /dev/sdx
 USB_IMG ?= $(BUILD_DIR)/axiome-usb.img
 
+# .aximage staging + build (make aximage RELEASE=0.1.0).
+RELEASE ?= 0.1.0
+STAGE ?= $(BUILD_DIR)/stage
+AXIMAGE ?= $(BUILD_DIR)/axiome.aximage
+
 # QEMU 3D: virtio-gpu VirGL. Requires host virglrenderer + GL display (Linux-like).
 # See ~/linux/drivers/gpu/drm/virtio/virtgpu_drv.c:features[] + virtio_has_feature().
 # Default is 3D (virgl) like Linux DRM_VIRTIO_GPU_KMS; for 2D fallback:
@@ -99,7 +104,7 @@ DISK_PATH := $(BUILD_DIR)/disk.img
 # of them changes (a userspace .elf or a .kxt), the ROOT partition rebuilds.
 MANIFEST_BINS := $(shell sed -n 's/.*[[:space:]]bin:\([^[:space:]]*\).*/\1/p' root_manifest.txt)
 
-.PHONY: all kernel bootloader userspace deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets
+.PHONY: all kernel bootloader userspace deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage
 
 all: iso
 
@@ -492,6 +497,18 @@ $(BUILD_DIR)/deploy/axdeploy: tools/deploy/axdeploy.c \
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -I tools/deploy -o $@ tools/deploy/axdeploy.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c tools/deploy/gpt.c
 
+$(BUILD_DIR)/stage_fs: tools/stage_fs.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -o $@ tools/stage_fs.c
+
+# Stage the filesystem from root_manifest.txt and build an .aximage.
+# The release defaults to 0.1.0; override with: make aximage RELEASE=0.2.0
+aximage: $(BUILD_DIR)/stage_fs $(MANIFEST_BINS) $(KERNEL_ELF) $(BOOTLOADER_EFI) $(BUILD_DIR)/deploy/aximage
+	@rm -rf $(STAGE)
+	$(BUILD_DIR)/stage_fs root_manifest.txt $(STAGE) $(RELEASE) $(KERNEL_ELF) $(BOOTLOADER_EFI)
+	$(BUILD_DIR)/deploy/aximage build --root $(STAGE) --output $(AXIMAGE)
+	@echo "aximage: wrote $(AXIMAGE)"
+
 $(BUILD_DIR)/tests/deploy_aximage_test: tests/deploy_aximage_test.c \
 		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
 	@mkdir -p $(@D)
@@ -741,7 +758,7 @@ usb.img: disk.img
 clean:
 	rm -rf $(BUILD_DIR)/isodir $(BUILD_DIR)/isowork $(BUILD_DIR)/boot.fat \
 		$(BUILD_DIR)/esp.img $(BUILD_DIR)/root.axfs $(BUILD_DIR)/disk.img \
-		$(BUILD_DIR)/axiome.iso userspace/libc.sl
+		$(BUILD_DIR)/axiome.iso $(STAGE) $(AXIMAGE) userspace/libc.sl
 	$(MAKE) -C kernel clean BUILD_DIR=$(BUILD_DIR)/kernel
 	$(MAKE) -C bootloader clean
 

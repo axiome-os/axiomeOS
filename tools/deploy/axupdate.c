@@ -23,15 +23,17 @@
 
 #define JOURNAL_NAME "update.journal"
 
-/* Paths under the image `system/` tree that are user data or
- * administrator configuration: they are preserved across updates. */
+/* Paths under the image tree that are user data or administrator
+ * configuration (the VFS alias targets for /etc, /home and /var in
+ * kernel/vfs.c, prefixed with the system/ directory): they are
+ * preserved across updates. /tmp maps to /Temporary and may be
+ * cleared. */
 static const char *const PRESERVE_TOPS[] = {
-    "system/etc/",
-    "system/home/",
-    "system/var/",
-    "system/tmp/"
+    "system/System/Configuration/",
+    "system/Users/",
+    "system/System/Variable/"
 };
-#define PRESERVE_TOP_COUNT 4
+#define PRESERVE_TOP_COUNT 3
 
 /* Version file, replaced by the update version. */
 #define VERSION_REL DEP_VERSION_NAME

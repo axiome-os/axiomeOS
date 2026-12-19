@@ -130,21 +130,24 @@ static int stage_default(const char *root, const char *release,
         if (stage_write_file(path, vtext) != 0) return -1;
     }
 
-    /* default files */
+    /* default files (real axiomeOS paths from root_manifest.txt) */
     char kernel[128];
     char axboot[128];
     char conf[128];
+    char klog[128];
     int n1 = snprintf(kernel, sizeof(kernel), "kernel-%s", release);
     int n2 = snprintf(axboot, sizeof(axboot), "axboot-%s", release);
     int n3 = snprintf(conf, sizeof(conf), "key=%s\n", release);
+    int n4 = snprintf(klog, sizeof(klog), "kernel log\n");
     if (n1 < 0 || (size_t)n1 >= sizeof(kernel) ||
         n2 < 0 || (size_t)n2 >= sizeof(axboot) ||
-        n3 < 0 || (size_t)n3 >= sizeof(conf)) return -1;
+        n3 < 0 || (size_t)n3 >= sizeof(conf) ||
+        n4 < 0 || (size_t)n4 >= sizeof(klog)) return -1;
     if (stage_add_file(root, "boot/kernel.elf", kernel) != 0) return -1;
     if (stage_add_file(root, "boot/axboot.efi", axboot) != 0) return -1;
-    if (stage_add_file(root, "system/bin/init", "#!/bin/sh\n") != 0) return -1;
-    if (stage_add_file(root, "system/etc/conf", conf) != 0) return -1;
-    if (stage_add_file(root, "system/home/data", "user data\n") != 0) return -1;
+    if (stage_add_file(root, "system/System/Configuration/axiome-init.conf", conf) != 0) return -1;
+    if (stage_add_file(root, "system/System/Variable/log/kernel.log", klog) != 0) return -1;
+    if (stage_add_file(root, "system/Binaries/init", "init\n") != 0) return -1;
     return 0;
 }
 

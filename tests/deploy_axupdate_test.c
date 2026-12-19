@@ -138,7 +138,7 @@ static int stage_new_update(char *new_root)
 {
     if (stage_add_file(new_root, "boot/kernel.elf", "kernel-0.2.0") != 0) return -1;
     if (stage_add_file(new_root, "boot/axboot.efi", "axboot-0.2.0") != 0) return -1;
-    if (stage_add_file(new_root, "system/bin/init", "#!/bin/sh\nnew\n") != 0) return -1;
+    if (stage_add_file(new_root, "system/Binaries/init", "init-0.2.0\n") != 0) return -1;
     return 0;
 }
 
@@ -180,16 +180,17 @@ static void t_apply_preserves_user_data(void)
     p = path_join(xdir, "boot/axboot.efi");
     CHECK(read_file_to(p, buf, sizeof(buf)) == 0);
     CHECK_STR(buf, "axboot-0.2.0");
-    p = path_join(xdir, "system/bin/init");
+    p = path_join(xdir, "system/Binaries/init");
     CHECK(read_file_to(p, buf, sizeof(buf)) == 0);
-    CHECK_STR(buf, "#!/bin/sh\nnew\n");
-    /* system/etc and system/home are preserved from the old image */
-    p = path_join(xdir, "system/etc/conf");
+    CHECK_STR(buf, "init-0.2.0\n");
+    /* System/Configuration and System/Variable are preserved from the
+     * old image (they are not replaced by the update). */
+    p = path_join(xdir, "system/System/Configuration/axiome-init.conf");
     CHECK(read_file_to(p, buf, sizeof(buf)) == 0);
     CHECK_STR(buf, "key=0.1.0\n");
-    p = path_join(xdir, "system/home/data");
+    p = path_join(xdir, "system/System/Variable/log/kernel.log");
     CHECK(read_file_to(p, buf, sizeof(buf)) == 0);
-    CHECK_STR(buf, "user data\n");
+    CHECK_STR(buf, "kernel log\n");
     /* journal */
     char jbuf[4096];
     CHECK(read_file_to(jpath, jbuf, sizeof(jbuf)) == 0);
@@ -204,7 +205,7 @@ static void t_apply_removes_missing_files(void)
     if (!base) return;
     char *old_root = path_join(base, "old");
     CHECK(stage_default(old_root, "0.1.0", NULL) == 0);
-    CHECK(stage_add_file(old_root, "boot/extra.efi", "extra") == 0);
+    CHECK(stage_add_file(old_root, "system/System/Extensions/hello.kxt", "extra") == 0);
     char *old_img = path_join(base, "old.aximage");
     CHECK(dl_build_image(old_root, old_img) == 0);
     char *new_root = path_join(base, "new");
@@ -225,7 +226,7 @@ static void t_apply_removes_missing_files(void)
     int found = 0;
     if (t) {
         for (int i = 0; i < t->n; i++) {
-            if (strcmp(t->entries[i].name, "boot/extra.efi") == 0) {
+            if (strcmp(t->entries[i].name, "system/System/Extensions/hello.kxt") == 0) {
                 found = 1;
                 break;
             }
@@ -237,7 +238,7 @@ static void t_apply_removes_missing_files(void)
     char *jpath = path_join(work, "update.journal");
     char buf[4096];
     CHECK(read_file_to(jpath, buf, sizeof(buf)) == 0);
-    CHECK(strstr(buf, "boot/extra.efi") != NULL);
+    CHECK(strstr(buf, "system/System/Extensions/hello.kxt") != NULL);
     CHECK(strstr(buf, "\"action\": \"remove\"") != NULL);
 }
 
