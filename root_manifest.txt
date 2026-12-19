@@ -48,6 +48,7 @@ Binaries/whoami         0755  0  0  f  bin:userspace/whoami.elf
 Binaries/uname          0755  0  0  f  bin:userspace/uname.elf
 Binaries/login          0755  0  0  f  bin:userspace/login.elf
 Binaries/oobe           0755  0  0  f  bin:userspace/oobe.elf
+Binaries/axpreinstall     0755  0  0  f  bin:userspace/axpreinstall.elf
 Binaries/su             0755  0  0  f  bin:userspace/su.elf
 Binaries/chmod          0755  0  0  f  bin:userspace/chmod.elf
 Binaries/chown          0755  0  0  f  bin:userspace/chown.elf

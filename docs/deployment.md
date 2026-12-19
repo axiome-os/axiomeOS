@@ -580,33 +580,33 @@ An update must not leave the system with an incompatible combination of boot com
 
 The official installation medium should be a bootable UEFI-compatible USB device.
 
-It contains:
+It contains (the UEFI boot image is stored as `esp.img` and referenced
+by the ISO El Torito boot record):
 
 ```text
-USB/
-+-- EFI/
-|   +-- BOOT/
-|       +-- BOOTX64.EFI
-|
+ISO/
++-- esp.img                      (UEFI boot image: kernel.elf, axboot.cfg, EFI/BOOT/BOOTX64.EFI)
 +-- axiomeOS/
 |   +-- installer/
+|   |   +-- axdeploy
 |   +-- images/
 |       +-- axiomeOS.aximage
-|
 +-- recovery/
+|   +-- axupdate
 ```
 
 The exact contents depend on the selected installation environment.
 
-The installation medium should provide:
+The installation medium provides:
 
 - A bootable environment.
-- The `axdeploy` utility.
-- The selected system image.
+- The `axdeploy` utility (`axiomeOS/installer/axdeploy`).
+- The selected system image (`axiomeOS/images/axiomeOS.aximage`).
 - Required filesystem and storage drivers.
-- Diagnostic and recovery utilities.
+- Diagnostic and recovery utilities (`recovery/axupdate`).
 
-The same environment may eventually provide `axupdate` for offline maintenance.
+The same environment may eventually provide additional recovery
+utilities.
 
 ---
 
@@ -699,6 +699,29 @@ Potential extensions include:
 - Package-level updates.
 
 These extensions must not compromise the simplicity of the initial deployment model.
+
+---
+
+## Preconfiguration Environment (preconfig)
+
+The preconfiguration environment is an install medium for the
+axiomeOS disk image path. `make preconfig` assembles
+`build/preconfig.img`: a 256MB MBR disk whose first partition is
+the FAT32 ESP (boot.fat) and whose second partition is an axfs2
+root. The axfs2 root is built from `preconfig.manifest` and holds
+`Binaries/axpreinstall.elf`, `Binaries/init` (aliased to
+`axpreinstall`) and `images/axiomeOS.aximage`.
+
+On boot, the kernel mounts the FAT32 ESP at `/boot` and the
+axfs2 root at `/`. `/bin/init` (aliased to `/Binaries/init`)
+is `axpreinstall.elf`, so the preconfiguration environment
+auto-runs it. `axpreinstall` then installs the `.aximage`: it
+reads `images/axiomeOS.aximage` (a tar), extracts every
+member under the image's `system/` container into the current
+root filesystem, and finally copies the source disk (the
+one behind `/dev/ide0`) to the target drive (default
+`/dev/ide1`), so the image and the installed system are
+copied onto a second blank disk.
 
 ---
 

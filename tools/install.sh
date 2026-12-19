@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# DEPRECATED: kept as a fallback only. Use the .aximage-based flow:
+#   make install            # installs build/axiome.aximage via axdeploy
+#   axdeploy install --image out.aximage --target DEV --yes
 set -euo pipefail
 
 DEV="${1:-}"

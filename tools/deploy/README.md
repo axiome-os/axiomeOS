@@ -5,10 +5,12 @@ Host-side tools implementing the deployment architecture described in
 compiler:
 
 ```sh
-make deploy          # builds build/deploy/aximage, axupdate, axdeploy
+make deploy          # builds build/deploy/aximage, axupdate, axdeploy, axinstaller
 make aximage         # stages the filesystem and builds build/axiome.aximage
 ./build/deploy/aximage build --root STAGE --output out.aximage
 ./build/deploy/aximage verify out.aximage
+./build/deploy/axinstaller stage --image out.aximage --boot-image boot.img \
+    --axdeploy build/deploy/axdeploy --axupdate build/deploy/axupdate --output stage
 ./build/deploy/axdeploy list-disks
 ./build/deploy/axdeploy inspect TARGET
 ./build/deploy/axdeploy verify out.aximage
@@ -61,6 +63,20 @@ version file against the manifest release, and re-checks every file
 checksum. Archive member names are validated to reject absolute paths
 and `..` traversal.
 
+### axinstaller
+
+`axinstaller stage --image IMAGE --boot-image PATH --axdeploy PATH --axupdate PATH --output DIR`
+verifies the .aximage first, then stages an installation media tree:
+
+* `esp.img` - copy of the UEFI boot image (e.g. the boot FAT image).
+* `axiomeOS/installer/axdeploy` - the deployment CLI.
+* `axiomeOS/images/axiomeOS.aximage` - copy of the .aximage.
+* `recovery/axupdate` - the update CLI.
+
+`make installer` stages that tree into `build/mediastage` and packs it
+into `build/axiome-installer.iso` with xorriso (UEFI boot image =
+`esp.img`).
+
 ### axdeploy
 
 `axdeploy install --image IMAGE --target TARGET` verifies the image
@@ -95,3 +111,12 @@ of the installed image:
 Configuration migration (version-aware migration of `/etc` formats) is
 not part of the initial implementation; preserved configuration files
 are kept as-is.
+
+## Legacy installer
+
+`tools/install.sh` is deprecated. Use the .aximage-based flow instead:
+
+```sh
+make install          # installs build/axiome.aximage via axdeploy
+axdeploy install --image out.aximage --target /dev/nvme0n1 --yes
+```

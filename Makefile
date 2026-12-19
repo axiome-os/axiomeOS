@@ -104,7 +104,7 @@ DISK_PATH := $(BUILD_DIR)/disk.img
 # of them changes (a userspace .elf or a .kxt), the ROOT partition rebuilds.
 MANIFEST_BINS := $(shell sed -n 's/.*[[:space:]]bin:\([^[:space:]]*\).*/\1/p' root_manifest.txt)
 
-.PHONY: all kernel bootloader userspace deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage
+.PHONY: all kernel bootloader userspace deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage installer preconfig
 
 all: iso
 
@@ -116,7 +116,7 @@ kernel: $(KERNEL_ELF)
 bootloader: $(BOOTLOADER_EFI)
 
 deploy: $(BUILD_DIR)/deploy/aximage $(BUILD_DIR)/deploy/axupdate \
-	$(BUILD_DIR)/deploy/axdeploy
+	$(BUILD_DIR)/deploy/axdeploy $(BUILD_DIR)/deploy/axinstaller
 
 # The sub-makes own dependency tracking; the top level only needs to run them
 # before anything compares their outputs (the ESP image, the disk image).
@@ -131,7 +131,8 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
-	find uptime free which timeout journal truncate fault_test hog wdtest quotatest
+	find uptime free which timeout journal truncate fault_test hog wdtest quotatest \
+	axpreinstall
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
@@ -280,6 +281,20 @@ iso: $(BOOT_FAT)
 	xorriso -as mkisofs -R -f -e esp.img -no-emul-boot \
 		-o $(BUILD_DIR)/axiome.iso $(BUILD_DIR)/isowork 2>/dev/null
 
+# Installation media (UEFI ISO) built from the .aximage.
+installer: $(AXIMAGE) $(BOOT_FAT) $(BUILD_DIR)/deploy/axinstaller \
+		$(BUILD_DIR)/deploy/axdeploy $(BUILD_DIR)/deploy/axupdate
+	rm -rf $(BUILD_DIR)/mediastage
+	mkdir -p $(BUILD_DIR)/mediastage
+	$(BUILD_DIR)/deploy/axinstaller stage \
+		--image $(AXIMAGE) \
+		--boot-image $(BOOT_FAT) \
+		--axdeploy $(BUILD_DIR)/deploy/axdeploy \
+		--axupdate $(BUILD_DIR)/deploy/axupdate \
+		--output $(BUILD_DIR)/mediastage
+	xorriso -as mkisofs -R -f -e esp.img -no-emul-boot \
+		-o $(BUILD_DIR)/axiome-installer.iso $(BUILD_DIR)/mediastage
+
 # BOOT partition: a FAT32 ESP image holding the UEFI bootloader and the
 # kernel. Rebuilt when either of them changes. The bootloader reads
 # \kernel.elf from the volume root via SimpleFileSystem.
@@ -300,6 +315,31 @@ $(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 root_manifest.txt $(MANIFEST_BINS)
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=512 count=$(ROOT_PART_SECTORS) 2>/dev/null
 	$(BUILD_DIR)/kernel/mkfs_axfs2 $@ 0 root_manifest.txt
+
+# Preconfiguration disk image: boot partition (boot.fat) + axfs2 root
+# (build/preconfig.axfs) built from preconfig.manifest (Binaries/
+# axpreinstall.elf, Binaries/init -> axpreinstall.elf,
+# Libraries/libc.sl, images/axiomeOS.aximage).
+PRECONFIG_AXFS := $(BUILD_DIR)/preconfig.axfs
+PRECONFIG_IMG := $(BUILD_DIR)/preconfig.img
+
+$(PRECONFIG_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 preconfig.manifest \
+		userspace/axpreinstall.elf $(AXIMAGE)
+	@mkdir -p $(@D)
+	rm -f $@
+	dd if=/dev/zero of=$@ bs=512 count=$(ROOT_PART_SECTORS) 2>/dev/null
+	$(BUILD_DIR)/kernel/mkfs_axfs2 $@ 0 preconfig.manifest
+
+$(PRECONFIG_IMG): $(BOOT_FAT) $(PRECONFIG_AXFS) tools/mkpart.py
+	@mkdir -p $(@D)
+	rm -f $@
+	dd if=/dev/zero of=$@ bs=512 count=$(DISK_SECTORS) 2>/dev/null
+	$(PYTHON) tools/mkpart.py $@
+	dd if=$(BOOT_FAT) of=$@ bs=512 seek=$(BOOT_PART_LBA) conv=notrunc 2>/dev/null
+	dd if=$(PRECONFIG_AXFS) of=$@ bs=512 seek=$(ROOT_PART_LBA) conv=notrunc 2>/dev/null
+
+# Preconfiguration environment disk image (boot + preconfig system).
+preconfig: $(PRECONFIG_IMG)
 
 # Assemble a 256MB MBR disk:
 #   * partition 0: FAT32 ESP "BOOT" (LBA 2048) holding EFI/BOOT/BOOTX64.EFI
@@ -461,7 +501,7 @@ LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_time_test \
 	$(BUILD_DIR)/tests/libc_stdio_test
 
-TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test $(BUILD_DIR)/tests/deploy_aximage_test $(BUILD_DIR)/tests/deploy_axupdate_test $(BUILD_DIR)/tests/deploy_axdeploy_test
+TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test $(BUILD_DIR)/tests/deploy_aximage_test $(BUILD_DIR)/tests/deploy_axupdate_test $(BUILD_DIR)/tests/deploy_axdeploy_test $(BUILD_DIR)/tests/deploy_axinstaller_test
 
 .PHONY: test test-hid test-deploy
 
@@ -474,10 +514,12 @@ test: $(TEST_BINS)
 # -DDEPLOY_<TOOL>_BIN.
 test-deploy: $(BUILD_DIR)/tests/deploy_aximage_test \
 		$(BUILD_DIR)/tests/deploy_axupdate_test \
-		$(BUILD_DIR)/tests/deploy_axdeploy_test
+		$(BUILD_DIR)/tests/deploy_axdeploy_test \
+		$(BUILD_DIR)/tests/deploy_axinstaller_test
 	@set -e; for t in $(BUILD_DIR)/tests/deploy_aximage_test \
 		$(BUILD_DIR)/tests/deploy_axupdate_test \
-		$(BUILD_DIR)/tests/deploy_axdeploy_test; do \
+		$(BUILD_DIR)/tests/deploy_axdeploy_test \
+		$(BUILD_DIR)/tests/deploy_axinstaller_test; do \
 		echo "== $$t =="; $$t; \
 	done
 
@@ -485,6 +527,11 @@ $(BUILD_DIR)/deploy/aximage: tools/deploy/aximage.c \
 		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
 	@mkdir -p $(@D)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -I tools/deploy -o $@ tools/deploy/aximage.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+
+$(BUILD_DIR)/deploy/axinstaller: tools/deploy/axinstaller.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -I tools/deploy -o $@ tools/deploy/axinstaller.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
 
 $(BUILD_DIR)/deploy/axupdate: tools/deploy/axupdate.c \
 		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
@@ -515,6 +562,13 @@ $(BUILD_DIR)/tests/deploy_aximage_test: tests/deploy_aximage_test.c \
 	$(HOSTCC) $(TEST_CFLAGS) -I tools/deploy -I tests \
 		-DDEPLOY_AXIMAGE_BIN="\"$(BUILD_DIR)/deploy/aximage\"" \
 		-o $@ tests/deploy_aximage_test.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+
+$(BUILD_DIR)/tests/deploy_axinstaller_test: tests/deploy_axinstaller_test.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I tools/deploy -I tests \
+		-DDEPLOY_AXINSTALLER_BIN="\"$(BUILD_DIR)/deploy/axinstaller\"" \
+		-o $@ tests/deploy_axinstaller_test.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
 
 $(BUILD_DIR)/tests/deploy_axupdate_test: tests/deploy_axupdate_test.c \
 		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
@@ -745,8 +799,8 @@ debug: disk.img
 		-drive file=$(BUILD_DIR)/disk.img,format=raw,if=ide,index=0,media=disk \
 		-m 512M -smp $(QEMU_CPUS) -serial stdio -display $(QEMU_DISPLAY) -device $(QEMU_GPU_DEVICE) -s -S
 
-install: disk.img
-	$(SUDO) $(CURDIR)/tools/install.sh $(DEV) $(BUILD_DIR)
+install: $(AXIMAGE) $(BUILD_DIR)/deploy/axdeploy $(BUILD_DIR)/kernel/mkfs_axfs2
+	$(SUDO) $(CURDIR)/build/deploy/axdeploy install --image $(AXIMAGE) --target $(DEV) --yes --mkfs-axfs2 $(BUILD_DIR)/kernel/mkfs_axfs2
 
 usb.img: disk.img
 	truncate -s 1G $(USB_IMG)
@@ -758,7 +812,9 @@ usb.img: disk.img
 clean:
 	rm -rf $(BUILD_DIR)/isodir $(BUILD_DIR)/isowork $(BUILD_DIR)/boot.fat \
 		$(BUILD_DIR)/esp.img $(BUILD_DIR)/root.axfs $(BUILD_DIR)/disk.img \
-		$(BUILD_DIR)/axiome.iso $(STAGE) $(AXIMAGE) userspace/libc.sl
+		$(BUILD_DIR)/axiome.iso $(STAGE) $(AXIMAGE) userspace/libc.sl \
+		$(BUILD_DIR)/mediastage $(BUILD_DIR)/axiome-installer.iso \
+		$(PRECONFIG_AXFS) $(PRECONFIG_IMG)
 	$(MAKE) -C kernel clean BUILD_DIR=$(BUILD_DIR)/kernel
 	$(MAKE) -C bootloader clean
 
