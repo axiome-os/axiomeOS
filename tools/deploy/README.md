@@ -1,24 +1,25 @@
 # Deployment utilities
 
 Host-side tools implementing the deployment architecture described in
-`docs/deployment.md`. They share one Python module, `deploylib.py`, and are
-run directly:
+`docs/deployment.md`. They are C11 programs (no C++), built with the host
+compiler:
 
 ```sh
-python3 tools/deploy/aximage.py build --root STAGE --output out.aximage
-python3 tools/deploy/aximage.py verify out.aximage
-python3 tools/deploy/axdeploy.py list-disks
-python3 tools/deploy/axdeploy.py inspect TARGET
-python3 tools/deploy/axdeploy.py verify out.aximage
-python3 tools/deploy/axdeploy.py install --image out.aximage --target /dev/nvme0n1 --yes
-python3 tools/deploy/axupdate.py verify out.aximage
-python3 tools/deploy/axupdate.py check out.aximage
-python3 tools/deploy/axupdate.py apply OLD.aximage NEW.aximage --work DIR
-python3 tools/deploy/axupdate.py recover --work DIR
+make deploy          # builds build/deploy/aximage, axdeploy, axupdate
+./build/deploy/aximage build --root STAGE --output out.aximage
+./build/deploy/aximage verify out.aximage
+./build/deploy/axdeploy list-disks
+./build/deploy/axdeploy inspect TARGET
+./build/deploy/axdeploy verify out.aximage
+./build/deploy/axdeploy install --image out.aximage --target /dev/nvme0n1 --yes
+./build/deploy/axupdate verify out.aximage
+./build/deploy/axupdate check out.aximage
+./build/deploy/axupdate apply OLD.aximage NEW.aximage --work DIR
+./build/deploy/axupdate recover --work DIR
 ```
 
-Run the host-side tests with `make test-deploy` (the test files are
-`test_aximage.py`, `test_axdeploy.py`, and `test_axupdate.py`).
+Run the host-side tests with `make test` (the deployment tests are part of
+`TEST_BINS`) or `make test-deploy` (the deployment test binaries only).
 
 ## Implemented pieces
 

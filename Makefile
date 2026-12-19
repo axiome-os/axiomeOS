@@ -99,7 +99,7 @@ DISK_PATH := $(BUILD_DIR)/disk.img
 # of them changes (a userspace .elf or a .kxt), the ROOT partition rebuilds.
 MANIFEST_BINS := $(shell sed -n 's/.*[[:space:]]bin:\([^[:space:]]*\).*/\1/p' root_manifest.txt)
 
-.PHONY: all kernel bootloader userspace iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets
+.PHONY: all kernel bootloader userspace deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets
 
 all: iso
 
@@ -109,6 +109,9 @@ BOOTLOADER_EFI := $(BUILD_DIR)/bootloader/BOOTX64.EFI
 kernel: $(KERNEL_ELF)
 
 bootloader: $(BOOTLOADER_EFI)
+
+deploy: $(BUILD_DIR)/deploy/aximage $(BUILD_DIR)/deploy/axupdate \
+	$(BUILD_DIR)/deploy/axdeploy
 
 # The sub-makes own dependency tracking; the top level only needs to run them
 # before anything compares their outputs (the ESP image, the disk image).
@@ -453,7 +456,7 @@ LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_time_test \
 	$(BUILD_DIR)/tests/libc_stdio_test
 
-TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test
+TEST_BINS := $(KERNEL_TESTS) $(LIBC_TESTS) $(BUILD_DIR)/tests/gfx_clip_test $(BUILD_DIR)/tests/input_abi_test $(BUILD_DIR)/tests/wm_abi_test $(BUILD_DIR)/tests/virtio_gpu_test $(BUILD_DIR)/tests/deploy_aximage_test $(BUILD_DIR)/tests/deploy_axupdate_test $(BUILD_DIR)/tests/deploy_axdeploy_test
 
 .PHONY: test test-hid test-deploy
 
@@ -462,8 +465,54 @@ test: $(TEST_BINS)
 	echo "All tests passed."
 
 # Host-side tests for the deployment utilities (aximage/axdeploy/axupdate).
-test-deploy:
-	$(PYTHON) -m unittest discover -s tools/deploy -p 'test_*.py' -v
+# The C CLIs are built under $(BUILD_DIR)/deploy; the tests locate them via
+# -DDEPLOY_<TOOL>_BIN.
+test-deploy: $(BUILD_DIR)/tests/deploy_aximage_test \
+		$(BUILD_DIR)/tests/deploy_axupdate_test \
+		$(BUILD_DIR)/tests/deploy_axdeploy_test
+	@set -e; for t in $(BUILD_DIR)/tests/deploy_aximage_test \
+		$(BUILD_DIR)/tests/deploy_axupdate_test \
+		$(BUILD_DIR)/tests/deploy_axdeploy_test; do \
+		echo "== $$t =="; $$t; \
+	done
+
+$(BUILD_DIR)/deploy/aximage: tools/deploy/aximage.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -I tools/deploy -o $@ tools/deploy/aximage.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+
+$(BUILD_DIR)/deploy/axupdate: tools/deploy/axupdate.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -I tools/deploy -o $@ tools/deploy/axupdate.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+
+$(BUILD_DIR)/deploy/axdeploy: tools/deploy/axdeploy.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c \
+		tools/deploy/gpt.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -I tools/deploy -o $@ tools/deploy/axdeploy.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c tools/deploy/gpt.c
+
+$(BUILD_DIR)/tests/deploy_aximage_test: tests/deploy_aximage_test.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I tools/deploy -I tests \
+		-DDEPLOY_AXIMAGE_BIN="\"$(BUILD_DIR)/deploy/aximage\"" \
+		-o $@ tests/deploy_aximage_test.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+
+$(BUILD_DIR)/tests/deploy_axupdate_test: tests/deploy_axupdate_test.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I tools/deploy -I tests \
+		-DDEPLOY_AXUPDATE_BIN="\"$(BUILD_DIR)/deploy/axupdate\"" \
+		-o $@ tests/deploy_axupdate_test.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c
+
+$(BUILD_DIR)/tests/deploy_axdeploy_test: tests/deploy_axdeploy_test.c \
+		tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c \
+		tools/deploy/gpt.c
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I tools/deploy -I tests \
+		-DDEPLOY_AXDEPLOY_BIN="\"$(BUILD_DIR)/deploy/axdeploy\"" \
+		-o $@ tests/deploy_axdeploy_test.c tools/deploy/deploylib.c tools/deploy/json.c tools/deploy/tar.c tools/deploy/gpt.c
 
 $(BUILD_DIR)/tests/hid_boot_test: tests/hid_boot_test.c kernel/hid_boot.c
 	@mkdir -p $(@D)
