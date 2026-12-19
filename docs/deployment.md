@@ -709,19 +709,20 @@ axiomeOS disk image path. `make preconfig` assembles
 `build/preconfig.img`: a 256MB MBR disk whose first partition is
 the FAT32 ESP (boot.fat) and whose second partition is an axfs2
 root. The axfs2 root is built from `preconfig.manifest` and holds
-`Binaries/axpreinstall.elf`, `Binaries/init` (aliased to
-`axpreinstall`) and `images/axiomeOS.aximage`.
+`Binaries/axinstall.elf` (the GUI installer), `Binaries/axdisplay-server.elf`,
+`Binaries/init` (aliased to the installer) and `images/axiomeOS.aximage`.
 
 On boot, the kernel mounts the FAT32 ESP at `/boot` and the
 axfs2 root at `/`. `/bin/init` (aliased to `/Binaries/init`)
-is `axpreinstall.elf`, so the preconfiguration environment
-auto-runs it. `axpreinstall` then installs the `.aximage`: it
-reads `images/axiomeOS.aximage` (a tar), extracts every
-member under the image's `system/` container into the current
-root filesystem, and finally copies the source disk (the
-one behind `/dev/ide0`) to the target drive (default
-`/dev/ide1`), so the image and the installed system are
-copied onto a second blank disk.
+is `axinstall.elf`, so the preconfiguration environment
+auto-runs the GUI installer. The installer lists the block
+drives (with capacity and partition info), lets the user pick
+a target drive, toggles configurations (extract the `.aximage`
+tar into the root filesystem, copy the source disk to the
+selected target), and shows install progress. Members under
+the image's `boot/`, `metadata/` and `manifest.json` are
+skipped; every member under `system/` is extracted into the
+root filesystem.
 
 ---
 

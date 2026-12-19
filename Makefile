@@ -132,7 +132,7 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
 	find uptime free which timeout journal truncate fault_test hog wdtest quotatest \
-	axpreinstall
+	axpreinstall axinstall
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
@@ -318,13 +318,15 @@ $(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 root_manifest.txt $(MANIFEST_BINS)
 
 # Preconfiguration disk image: boot partition (boot.fat) + axfs2 root
 # (build/preconfig.axfs) built from preconfig.manifest (Binaries/
-# axpreinstall.elf, Binaries/init -> axpreinstall.elf,
-# Libraries/libc.sl, images/axiomeOS.aximage).
+# axinstall.elf, Binaries/axdisplay-server.elf, Binaries/init ->
+# axinstall.elf, Libraries/libc.sl, Libraries/axmui.sl,
+# images/axiomeOS.aximage).
 PRECONFIG_AXFS := $(BUILD_DIR)/preconfig.axfs
 PRECONFIG_IMG := $(BUILD_DIR)/preconfig.img
 
 $(PRECONFIG_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 preconfig.manifest \
-		userspace/axpreinstall.elf $(AXIMAGE)
+		userspace/axinstall.elf userspace/axdisplay-server.elf \
+		userspace/axmui.sl $(AXIMAGE)
 	@mkdir -p $(@D)
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=512 count=$(ROOT_PART_SECTORS) 2>/dev/null
