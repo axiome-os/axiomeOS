@@ -319,14 +319,15 @@ $(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 root_manifest.txt $(MANIFEST_BINS)
 # Preconfiguration disk image: boot partition (boot.fat) + axfs2 root
 # (build/preconfig.axfs) built from preconfig.manifest (Binaries/
 # axinstall.elf, Binaries/axdisplay-server.elf, Binaries/init ->
-# axinstall.elf, Libraries/libc.sl, Libraries/axmui.sl,
-# images/axiomeOS.aximage).
+# init.elf, Libraries/libc.sl, Libraries/axmui.sl,
+# System/Configuration/axiome-init.conf, images/axiomeOS.aximage).
 PRECONFIG_AXFS := $(BUILD_DIR)/preconfig.axfs
 PRECONFIG_IMG := $(BUILD_DIR)/preconfig.img
 
 $(PRECONFIG_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 preconfig.manifest \
-		userspace/axinstall.elf userspace/axdisplay-server.elf \
-		userspace/axmui.sl $(AXIMAGE)
+		userspace/init.elf userspace/axinstall.elf \
+		userspace/axdisplay-server.elf userspace/axmui.sl \
+		config/axiome-install.conf $(AXIMAGE)
 	@mkdir -p $(@D)
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=512 count=$(ROOT_PART_SECTORS) 2>/dev/null

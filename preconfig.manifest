@@ -1,10 +1,12 @@
 Binaries/         0755  0  0  d
-Binaries/axpreinstall.elf   0755  0  0  f  bin:userspace/axpreinstall.elf
-Binaries/axinstall.elf   0755  0  0  f  bin:userspace/axinstall.elf
-Binaries/axdisplay-server.elf   0755  0  0  f  bin:userspace/axdisplay-server.elf
-Binaries/init      0755  0  0  f  bin:userspace/axinstall.elf
+Binaries/axinstall   0755  0  0  f  bin:userspace/axinstall.elf
+Binaries/axdisplay-server   0755  0  0  f  bin:userspace/axdisplay-server.elf
+Binaries/init      0755  0  0  f  bin:userspace/init.elf
 Libraries/        0755  0  0  d
 Libraries/libc.sl 0755  0  0  f  bin:userspace/libc.sl
 Libraries/axmui.sl 0755  0  0  f  bin:userspace/axmui.sl
+System/         0755  0  0  d
+System/Configuration/   0755  0  0  d
+System/Configuration/axiome-init.conf 0644  0  0  f  bin:config/axiome-install.conf
 images/           0755  0  0  d
 images/axiomeOS.aximage   0755  0  0  f  bin:build/axiome.aximage

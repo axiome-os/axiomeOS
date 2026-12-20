@@ -710,19 +710,17 @@ axiomeOS disk image path. `make preconfig` assembles
 the FAT32 ESP (boot.fat) and whose second partition is an axfs2
 root. The axfs2 root is built from `preconfig.manifest` and holds
 `Binaries/axinstall.elf` (the GUI installer), `Binaries/axdisplay-server.elf`,
-`Binaries/init` (aliased to the installer) and `images/axiomeOS.aximage`.
+`Binaries/init` (aliased to the init service manager), the minimal service
+config `System/Configuration/axiome-init.conf` (trimmed to
+only the display server service), `Libraries/libc.sl`,
+`Libraries/axmui.sl` and `images/axiomeOS.aximage`.
 
 On boot, the kernel mounts the FAT32 ESP at `/boot` and the
 axfs2 root at `/`. `/bin/init` (aliased to `/Binaries/init`)
-is `axinstall.elf`, so the preconfiguration environment
-auto-runs the GUI installer. The installer lists the block
-drives (with capacity and partition info), lets the user pick
-a target drive, toggles configurations (extract the `.aximage`
-tar into the root filesystem, copy the source disk to the
-selected target), and shows install progress. Members under
-the image's `boot/`, `metadata/` and `manifest.json` are
-skipped; every member under `system/` is extracted into the
-root filesystem.
+is the init service manager; the trimmed config
+(`System/Configuration/axiome-init.conf`) starts only the
+display server service. The GUI installer (`axinstall.elf`)
+is present in the root but is not auto-run.
 
 ---
 
