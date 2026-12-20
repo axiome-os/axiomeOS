@@ -318,7 +318,7 @@ $(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 root_manifest.txt $(MANIFEST_BINS)
 
 # Preconfiguration disk image: boot partition (boot.fat) + axfs2 root
 # (build/preconfig.axfs) built from preconfig.manifest (Binaries/
-# axinstall.elf, Binaries/axdisplay-server.elf, Binaries/init ->
+# axinstall, Binaries/axdisplay-server, Binaries/init ->
 # init.elf, Libraries/libc.sl, Libraries/axmui.sl,
 # System/Configuration/axiome-init.conf, images/axiomeOS.aximage).
 PRECONFIG_AXFS := $(BUILD_DIR)/preconfig.axfs
