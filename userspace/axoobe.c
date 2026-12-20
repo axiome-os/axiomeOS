@@ -93,7 +93,7 @@ static int create_account(void){
 
     char dir[160]; char old[4097]; char entry[256]; char hash[65]; size_t old_len=0;
     snprintf(dir,sizeof(dir),"%s/%s",USERS_DIR,name);
-    if(mkdir(dir)!=0){
+    if(mkdir(dir, 0755)!=0){
         struct stat st;
         if(stat(dir,&st)!=0 || !(st.st_mode & S_IFDIR)){ memset(pass,0,sizeof(pass)); memset(confirm,0,sizeof(confirm)); set_status("Could not create the home directory."); return 0; }
     }

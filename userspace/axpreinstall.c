@@ -95,7 +95,7 @@ static void mkdir_parents(const char *path)
     for (size_t i = 1; i < n; i++) {
         if (buf[i] == '/') {
             buf[i] = 0;
-            mkdir(buf);
+            mkdir(buf, 0755);
             buf[i] = '/';
         }
     }
@@ -156,7 +156,7 @@ static int install_image(void)
             continue;
         if (type == '5') {
             mkdir_parents(dest);
-            mkdir(dest);
+            mkdir(dest, 0755);
         } else if (type == '0' || type == 0) {
             mkdir_parents(dest);
             int d = open(dest, O_CREAT | O_WRONLY);

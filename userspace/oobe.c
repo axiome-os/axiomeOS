@@ -309,7 +309,7 @@ int main(void)
         cat(dir, &pos, sizeof(dir), USERS_DIR);
         cat(dir, &pos, sizeof(dir), "/");
         cat(dir, &pos, sizeof(dir), name);
-        if (mkdir(dir) != 0)
+        if (mkdir(dir, 0755) != 0)
         {
             /* The directory may already exist (e.g. re-provisioning). */
             struct stat st;

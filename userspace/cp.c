@@ -133,7 +133,7 @@ static int copy_contents(const char *src, const char *dst)
             }
             if (sb.st_mode & S_IFDIR)
             {
-                if (mkdir(cd) < 0 && errno != EEXIST)
+                if (mkdir(cd, 0755) < 0 && errno != EEXIST)
                 {
                     fprintf(stderr, "cp: cannot create directory '%s': %s\n",
                             cd, ax_strerror(errno));
@@ -184,7 +184,7 @@ static int copy_dir(const char *src, const char *dst)
         }
         target = dst;
     }
-    if (mkdir(target) < 0 && errno != EEXIST)
+    if (mkdir(target, 0755) < 0 && errno != EEXIST)
     {
         fprintf(stderr, "cp: cannot create directory '%s': %s\n",
                 target, ax_strerror(errno));

@@ -255,6 +255,11 @@ static long g_preload_pid = -1;
    (boot), the compositor presents a solid axmui-background colour
    instead of flashing the bare desktop + panel. */
 static int g_session_attached = 0;
+/* Set when started with --no-session: skip the OOBE/login bootstrap
+   (install-environment mode). The flag is set from the service
+   command line, i.e. by the system service config, not by user
+   programs. */
+static int g_skip_session = 0;
 /* DE panel process (axpanel): top strip + menu, separate client. */
 static long g_panel_pid = -1;
 static long g_panel_retry_at = 0;
@@ -1693,6 +1698,8 @@ static int read_session_file(long *uid, long *gid)
 /* Respawn the DE panel process if it exited. */
 static void poll_panel(void)
 {
+    if (g_skip_session)
+        return;
     long now = (long)time(0);
     if (g_panel_pid > 0)
     {
@@ -1785,6 +1792,8 @@ static void handle_panel_logout(uint32_t sender_id)
    only acts on transitions (process exit or retry time reached). */
 static void poll_session(void)
 {
+    if (g_skip_session)
+        return;
     long now = (long)time(0);
     if (g_sess_pid > 0)
     {
@@ -1999,7 +2008,11 @@ static int handle_click(int x, int y, long now)
 
 int main(int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--no-session") == 0)
+            g_skip_session = 1;
+    }
 
     printf("axdisplay: starting display server\n");
 

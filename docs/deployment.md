@@ -713,13 +713,17 @@ root. The axfs2 root is built from `preconfig.manifest` and holds
 `Binaries/init` (aliased to the init service manager), the minimal
 service config `System/Configuration/axiome-init.conf` (only the
 display server and GUI installer services), `Libraries/libc.sl`,
-`Libraries/axmui.sl` and `images/axiomeOS.aximage`.
+`Libraries/axmui.sl` and `images/axiomeOS.aximage`. The display
+server service command carries the `--no-session` flag, so the
+display server skips the OOBE/login bootstrap; the preconfig is
+an install environment, not a desktop.
 
 On boot, the kernel mounts the FAT32 ESP at `/boot` and the
 axfs2 root at `/`. `/bin/init` (aliased to `/Binaries/init`)
 is the init service manager; the trimmed config
 (`System/Configuration/axiome-init.conf`) starts only the
-display server and the GUI installer (`axinstall.elf`).
+display server (with `--no-session`) and the GUI installer
+(`axinstall`).
 
 ---
 

@@ -173,7 +173,7 @@ static int move_dir(const char *src, const char *dst)
             printf("renamed '%s' -> '%s'\n", src, target);
         return 0;
     }
-    if (mkdir(target) < 0)
+    if (mkdir(target, 0755) < 0)
     {
         if (errno != EEXIST)
         {

@@ -104,7 +104,7 @@ int main(int argc, char **argv)
             char rb[64]; int rn = read(fd, rb, sizeof(rb) - 1); rb[rn] = 0; close(fd);
             log("axfs: README.TXT='"); log(rb); log("' ("); logd(rn); logline(" bytes)");
 
-            if (mkdir("/axfs/sub") != 0) logline("FAIL axfs mkdir /axfs/sub");
+            if (mkdir("/axfs/sub", 0755) != 0) logline("FAIL axfs mkdir /axfs/sub");
 
 #if 1
             fd = open("/axfs/new.txt", O_CREAT | O_WRONLY);

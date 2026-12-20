@@ -53,7 +53,7 @@ static int make_one(const char *path)
 {
     if (!opt_parents)
     {
-        if (mkdir(path) < 0)
+        if (mkdir(path, 0755) < 0)
         {
             fprintf(stderr, "mkdir: cannot create directory '%s': %s\n",
                     path, ax_strerror(errno));
@@ -81,7 +81,7 @@ static int make_one(const char *path)
             char save = tmp[i];
             tmp[i] = 0;
             int made = 0;
-            if (mkdir(tmp) == 0)
+            if (mkdir(tmp, 0755) == 0)
             {
                 made = 1;
             }

@@ -149,7 +149,8 @@ CRT0_OBJ := $(BUILD_DIR)/user_crt0.o
 # changes (syscall.h stat layout, util.h ax_strerror, errno.h additions)
 # silently leave stale objects linked into the ELFs.
 USER_HEADERS := $(wildcard userspace/libc/*.h userspace/*.h \
-	userspace/libaxw/*.h userspace/libaluminium/*.h userspace/axmui/*.h)
+	userspace/libaxw/*.h userspace/libaluminium/*.h userspace/axmui/*.h \
+	userspace/deploy/*.h)
 
 LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/stdlib.c userspace/libc/stdio.c \
@@ -157,6 +158,28 @@ LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/time.c userspace/libc/getopt.c userspace/libc/fnmatch.c
 LIBC_OBJS := $(patsubst userspace/libc/%.c, $(BUILD_DIR)/libc_%.o, $(LIBC_SRCS))
 LIBC_SL := userspace/libc.sl
+
+# Deployment library sources (json, tar, deploylib, gpt, mkfs_vfat,
+# fatimg, mmd, mcopy, mkfs_axfs2, axfs2_manifest, axdeploy)
+# ported into userspace/deploy for the in-OS axdeploy.
+DEPLOY_SRCS := userspace/deploy/json.c userspace/deploy/tar.c \
+	userspace/deploy/deploylib.c userspace/deploy/gpt.c \
+	userspace/deploy/mkfs_vfat.c userspace/deploy/fatimg.c \
+	userspace/deploy/mmd.c userspace/deploy/mcopy.c \
+	userspace/deploy/mkfs_axfs2.c \
+	userspace/deploy/axfs2_manifest.c \
+	userspace/deploy/axdeploy.c
+DEPLOY_OBJS := $(patsubst userspace/deploy/%.c, $(BUILD_DIR)/deploy/%.o, $(DEPLOY_SRCS))
+
+# axfs2 core sources (fs/axfs2/core/*.c) linked by the in-OS
+# mkfs_axfs2 tool.
+AXFS2_CORE_SRCS := $(wildcard fs/axfs2/core/*.c)
+AXFS2_CORE_OBJS := $(patsubst fs/axfs2/core/%.c, $(BUILD_DIR)/deploy/axfs2_core/%.o, $(AXFS2_CORE_SRCS))
+
+# Include dirs for the axfs2 format, storage and core headers.
+AXFS2_CORE_INC := -I$(REPO_ROOT)/fs/axfs2/format \
+                   -I$(REPO_ROOT)/fs/axfs2/storage \
+                   -I$(REPO_ROOT)/fs/axfs2/core
 
 LIB_ALUMINIUM_OBJS := \
 	$(BUILD_DIR)/libaluminium_aluminium.o \
@@ -250,6 +273,15 @@ userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL
 $(BUILD_DIR)/%_user.o: userspace/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/deploy/%.o: userspace/deploy/%.c $(USER_HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(USER_CFLAGS) -I userspace/deploy $(AXFS2_CORE_INC) -c $< -o $@
+
+# axfs2 core objects (fs/axfs2/core/*.c) for the in-OS mkfs_axfs2.
+$(BUILD_DIR)/deploy/axfs2_core/%.o: fs/axfs2/core/%.c
+	@mkdir -p $(@D)
+	$(CC) $(USER_CFLAGS) $(AXFS2_CORE_INC) -c $< -o $@
 
 # Host-side AXFS2 formatter (enhanced to take a disk image + offset).
 $(BUILD_DIR)/kernel/mkfs_axfs2: tools/mkfs_axfs2.c \

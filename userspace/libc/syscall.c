@@ -59,9 +59,10 @@ long read(int fd, void *buf, size_t len)
     return ax_syscall6(SYS_READ, (long)fd, (long)buf, (long)len, 0, 0, 0);
 }
 
-int mkdir(const char *path)
+int mkdir(const char *path, unsigned int mode)
 {
-    return (int)ax_syscall6(SYS_MKDIR, (long)path, 0, 0, 0, 0, 0);
+    (void)mode;
+    return (int)ax_syscall6(SYS_MKDIR, (long)path, (long)mode, 0, 0, 0, 0);
 }
 
 int unlink(const char *path)

@@ -104,7 +104,7 @@ int open(const char *path, int flags);
 int close(int fd);
 long write(int fd, const void *buf, size_t len);
 long read(int fd, void *buf, size_t len);
-int mkdir(const char *path);
+int mkdir(const char *path, unsigned int mode);
 int unlink(const char *path);
 int rmdir(const char *path);
 int readdir(const char *path, struct vfs_dirent *ents, int max);

@@ -239,8 +239,17 @@ static void set_prog(const char *s)
     axmui_view_t *p = axmui_view_find(axmui_window_root(g_win), "prog");
     if (p)
         axmui_view_set_text(p, s);
-    if (g_win)
-        g_win->needs_render = 1;
+    g_win->needs_render = 1;
+}
+
+/* Push the current window contents to the display server. The
+ * install runs inside the click handler, so the event loop cannot
+ * repaint between progress updates; call this to show them. */
+static void prog_flush(void)
+{
+    if (!g_win || !g_win->surf)
+        return;
+    axmui_window_render(g_win);
 }
 
 /* ------------------------------------------------------------------ */
@@ -326,7 +335,7 @@ static void mkdir_parents(const char *path)
     for (size_t i = 1; i < n; i++) {
         if (buf[i] == '/') {
             buf[i] = 0;
-            mkdir(buf);
+            mkdir(buf, 0755);
             buf[i] = '/';
         }
     }
@@ -389,7 +398,7 @@ static int install_image(void)
             continue;
         if (type == '5') {
             mkdir_parents(dest);
-            mkdir(dest);
+            mkdir(dest, 0755);
         } else if (type == '0' || type == 0) {
             mkdir_parents(dest);
             int d = open(dest, O_CREAT | O_WRONLY);
@@ -420,6 +429,7 @@ static int install_image(void)
                 char pbuf[64];
                 snprintf(pbuf, sizeof(pbuf), "extracted %d files", g_files_done);
                 set_prog(pbuf);
+                prog_flush();
             }
         }
     }
@@ -466,7 +476,7 @@ static int copy_disk(const char *target, unsigned long long total)
             set_prog(line);
             chunk++;
             if (chunk % 64 == 0)
-                axmui_window_render(g_win);
+                prog_flush();
         }
     }
     printf("axinstall: copied %llu bytes to %s\n", done, target);
@@ -494,6 +504,7 @@ static unsigned long long source_capacity(void)
 static void do_install(void)
 {
     set_prog("starting install...");
+    prog_flush();
     if (g_win)
         g_win->needs_render = 1;
     if (g_extract) {
@@ -501,6 +512,7 @@ static void do_install(void)
             set_prog("image installed");
         else
             set_prog("image install failed");
+        prog_flush();
     }
     if (g_copy) {
         const char *target = (g_selected >= 0 && g_selected < g_ndrives)
@@ -511,8 +523,10 @@ static void do_install(void)
             set_prog("disk copied");
         else
             set_prog("copy failed");
+        prog_flush();
     }
     set_prog("install complete");
+    prog_flush();
 }
 
 /* ------------------------------------------------------------------ */
