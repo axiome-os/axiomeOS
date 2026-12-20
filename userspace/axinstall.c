@@ -1,11 +1,15 @@
 /* axinstall - GUI installer (axiomeOS /Binaries/axinstall).
  *
  * Fullscreen axmui window (over the axw protocol via the
- * axdisplay-server compositor). Lists the available block
- * drives with capacity and partition info, lets the user pick
- * a target drive, toggles install configurations (extract
- * the .aximage tar into the root filesystem, copy the source
- * disk to the selected target), and shows install progress.
+ * axdisplay-server compositor). Lists the available target
+ * disks with capacity and partition info, lets the user pick
+ * a target drive, and starts the in-OS axdeploy install on
+ * it: axdeploy install --image /images/axiomeOS.aximage
+ * --target <selected drive> --yes.
+ *
+ * The install runs in a child process, so the GUI event
+ * loop keeps repainting; the click handler returns
+ * immediately after the spawn.
  */
 #include "axw-protocol.h"
 #include "axw-client.h"
@@ -20,9 +24,6 @@
 
 #define MAX_DRIVES 16
 #define MAX_PARTS  8
-#define TAR_BLOCK   512
-#define TAR_NAME_MAX 100
-#define IO_BUF      512
 
 /* ------------------------------------------------------------------ */
 /* Drive discovery                                                    */
@@ -46,8 +47,6 @@ struct drive_info {
 static struct drive_info g_drives[MAX_DRIVES];
 static int g_ndrives = 0;
 static int g_selected = -1;
-static int g_extract = 1;
-static int g_copy = 1;
 
 static axmui_app_t *g_app;
 static axmui_window_t *g_win;
@@ -242,293 +241,6 @@ static void set_prog(const char *s)
     g_win->needs_render = 1;
 }
 
-/* Push the current window contents to the display server. The
- * install runs inside the click handler, so the event loop cannot
- * repaint between progress updates; call this to show them. */
-static void prog_flush(void)
-{
-    if (!g_win || !g_win->surf)
-        return;
-    axmui_window_render(g_win);
-}
-
-/* ------------------------------------------------------------------ */
-/* Tar extraction (from the .aximage)                                */
-/* ------------------------------------------------------------------ */
-
-/* Is this tar member outside the root filesystem? */
-static int tar_skip_entry(const char *name)
-{
-    if (strcmp(name, "boot") == 0)
-        return 1;
-    if (strncmp(name, "boot/", 5) == 0)
-        return 1;
-    if (strcmp(name, "metadata") == 0)
-        return 1;
-    if (strncmp(name, "metadata/", 9) == 0)
-        return 1;
-    if (strcmp(name, "manifest.json") == 0)
-        return 1;
-    if (strcmp(name, "system") == 0)
-        return 1;
-    return 0;
-}
-
-/* Map a tar member name to its root path (strip the "system/"
- * container prefix). Returns 0 when the entry is skipped. */
-static int tar_dest(const char *name, char *out, size_t outsz)
-{
-    if (tar_skip_entry(name))
-        return 0;
-    if (strncmp(name, "system/", 7) != 0)
-        return 0;
-    size_t len = strlen(name) - 7;
-    if (len >= outsz)
-        len = outsz - 1;
-    memcpy(out, name + 7, len);
-    out[len] = 0;
-    while (len > 0 && out[len - 1] == '/')
-        out[--len] = 0;
-    return 1;
-}
-
-/* Parse an octal tar header field. */
-static unsigned long tar_octal(const char *p, size_t n)
-{
-    unsigned long v = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = p[i];
-        if (c < '0' || c > '7')
-            break;
-        v = v * 8 + (unsigned long)(c - '0');
-    }
-    return v;
-}
-
-/* Tar file data is padded to a 512-byte block boundary. */
-static unsigned long tar_padded(unsigned long size)
-{
-    return (size + 511) & ~511UL;
-}
-
-static int read_full(int fd, void *buf, size_t len)
-{
-    char *p = (char *)buf;
-    size_t got = 0;
-    while (got < len) {
-        long n = read(fd, p + got, len - got);
-        if (n <= 0)
-            return -1;
-        got += (size_t)n;
-    }
-    return 0;
-}
-
-/* Create path and any missing parent directories. */
-static void mkdir_parents(const char *path)
-{
-    char buf[512];
-    size_t n = strlen(path);
-    if (n == 0 || n >= sizeof(buf))
-        return;
-    memcpy(buf, path, n + 1);
-    for (size_t i = 1; i < n; i++) {
-        if (buf[i] == '/') {
-            buf[i] = 0;
-            mkdir(buf, 0755);
-            buf[i] = '/';
-        }
-    }
-}
-
-/* Skip count bytes from the tar stream. */
-static void skip_bytes(int t, unsigned long count)
-{
-    char buf[IO_BUF];
-    while (count > 0) {
-        size_t want = count > sizeof(buf) ? sizeof(buf) : (size_t)count;
-        long n = read(t, buf, want);
-        if (n <= 0)
-            break;
-        count -= (unsigned long)n;
-    }
-}
-
-static int g_files_done = 0;
-
-/* Extract the .aximage (tar) into the current root filesystem. */
-static int install_image(void)
-{
-    int t = open("/images/axiomeOS.aximage", O_RDONLY);
-    if (t < 0) {
-        printf("axinstall: cannot open images/axiomeOS.aximage\n");
-        return -1;
-    }
-    char hdr[TAR_BLOCK];
-    char buf[32768];
-    int rc = 0;
-    for (;;) {
-        if (read_full(t, hdr, TAR_BLOCK) != 0)
-            break;
-        int zero = 1;
-        for (int i = 0; i < TAR_BLOCK; i++) {
-            if (hdr[i] != 0) {
-                zero = 0;
-                break;
-            }
-        }
-        if (zero)
-            break;
-        char name[128];
-        size_t nl = 0;
-        while (nl < TAR_NAME_MAX && hdr[nl] != 0 && nl + 1 < sizeof(name)) {
-            name[nl] = hdr[nl];
-            nl++;
-        }
-        name[nl] = 0;
-        unsigned long size = tar_octal(hdr + 124, 12);
-        char type = hdr[156];
-        unsigned long mode = tar_octal(hdr + 100, 8);
-        if (tar_skip_entry(name)) {
-            skip_bytes(t, tar_padded(size));
-            continue;
-        }
-        char dest[512];
-        if (!tar_dest(name, dest, sizeof(dest)))
-            continue;
-        if (type == '5') {
-            mkdir_parents(dest);
-            mkdir(dest, 0755);
-        } else if (type == '0' || type == 0) {
-            mkdir_parents(dest);
-            int d = open(dest, O_CREAT | O_WRONLY);
-            if (d < 0) {
-                printf("axinstall: cannot create %s\n", dest);
-                rc = -1;
-                continue;
-            }
-            unsigned long left = size;
-            while (left > 0) {
-                size_t want = left > sizeof(buf) ? sizeof(buf) : (size_t)left;
-                long n = read(t, buf, want);
-                if (n <= 0)
-                    break;
-                long w = write(d, buf, n);
-                if (w != n) {
-                    rc = -1;
-                    break;
-                }
-                left -= (unsigned long)n;
-            }
-            close(d);
-            skip_bytes(t, tar_padded(size) - size);
-            if (chmod(dest, (int)mode) != 0)
-                rc = -1;
-            g_files_done++;
-            {
-                char pbuf[64];
-                snprintf(pbuf, sizeof(pbuf), "extracted %d files", g_files_done);
-                set_prog(pbuf);
-                prog_flush();
-            }
-        }
-    }
-    close(t);
-    return rc;
-}
-
-/* Copy the source disk (/dev/ide0) to the target drive, with
- * progress updates in the GUI. */
-static int copy_disk(const char *target, unsigned long long total)
-{
-    int src = open("/dev/ide0", O_RDONLY);
-    if (src < 0) {
-        printf("axinstall: cannot open /dev/ide0\n");
-        return -1;
-    }
-    int tgt = open(target, O_WRONLY);
-    if (tgt < 0) {
-        printf("axinstall: cannot open target %s (is it attached?)\n",
-               target);
-        close(src);
-        return -1;
-    }
-    char buf[32768];
-    unsigned long long done = 0;
-    int chunk = 0;
-    for (;;) {
-        long n = read(src, buf, sizeof(buf));
-        if (n <= 0)
-            break;
-        long w = write(tgt, buf, n);
-        if (w != n) {
-            printf("axinstall: short write to %s\n", target);
-            break;
-        }
-        done += (unsigned long long)n;
-        if (g_win) {
-            char line[96];
-            if (total > 0)
-                snprintf(line, sizeof(line), "copying %llu / %llu bytes",
-                         done, total);
-            else
-                snprintf(line, sizeof(line), "copying %llu bytes", done);
-            set_prog(line);
-            chunk++;
-            if (chunk % 64 == 0)
-                prog_flush();
-        }
-    }
-    printf("axinstall: copied %llu bytes to %s\n", done, target);
-    if (g_win)
-        set_prog("copy complete");
-    close(src);
-    close(tgt);
-    return 0;
-}
-
-/* Capacity of the source disk (/dev/ide0), from the drive list. */
-static unsigned long long source_capacity(void)
-{
-    for (int i = 0; i < g_ndrives; i++) {
-        if (strcmp(g_drives[i].name, "ide0") == 0)
-            return g_drives[i].capacity;
-    }
-    return 0;
-}
-
-/* ------------------------------------------------------------------ */
-/* Install driver                                                    */
-/* ------------------------------------------------------------------ */
-
-static void do_install(void)
-{
-    set_prog("starting install...");
-    prog_flush();
-    if (g_win)
-        g_win->needs_render = 1;
-    if (g_extract) {
-        if (install_image() == 0)
-            set_prog("image installed");
-        else
-            set_prog("image install failed");
-        prog_flush();
-    }
-    if (g_copy) {
-        const char *target = (g_selected >= 0 && g_selected < g_ndrives)
-            ? g_drives[g_selected].path
-            : "/dev/ide1";
-        unsigned long long total = source_capacity();
-        if (copy_disk(target, total) == 0)
-            set_prog("disk copied");
-        else
-            set_prog("copy failed");
-        prog_flush();
-    }
-    set_prog("install complete");
-    prog_flush();
-}
-
 /* ------------------------------------------------------------------ */
 /* View callbacks                                                    */
 /* ------------------------------------------------------------------ */
@@ -547,22 +259,30 @@ static void on_drive_click(axmui_view_t *v, void *ud)
     g_selected = i;
 }
 
-static void on_cfg_click(axmui_view_t *v, void *ud)
-{
-    (void)ud;
-    if (!v)
-        return;
-    if (strcmp(v->id, "cfg_extract") == 0)
-        g_extract = v->checked;
-    else if (strcmp(v->id, "cfg_copy") == 0)
-        g_copy = v->checked;
-}
-
+/* The Start button spawns the in-OS axdeploy install:
+ * axdeploy install --image /images/axiomeOS.aximage
+ * --target <selected drive> --yes
+ * The install runs in a child process; the click handler
+ * returns immediately after the spawn. */
 static void on_start(axmui_view_t *v, void *ud)
 {
     (void)v;
     (void)ud;
-    do_install();
+    if (g_selected < 0 || g_selected >= g_ndrives) {
+        set_prog("select a target disk");
+        return;
+    }
+    char *argv[8];
+    argv[0] = "/bin/axdeploy";
+    argv[1] = "install";
+    argv[2] = "--image";
+    argv[3] = "/images/axiomeOS.aximage";
+    argv[4] = "--target";
+    argv[5] = g_drives[g_selected].path;
+    argv[6] = "--yes";
+    argv[7] = NULL;
+    sys_spawnve(argv[0], argv, 0);
+    set_prog("axdeploy install started");
 }
 
 /* ------------------------------------------------------------------ */
@@ -585,10 +305,6 @@ static void build_html(char *out, size_t outsz)
     }
     off += snprintf(out + off, outsz - off, "  </div>");
     off += snprintf(out + off, outsz - off, "  <div class='card'>");
-    off += snprintf(out + off, outsz - off,
-                     "    <input type='checkbox' id='cfg_extract' checked='checked' />");
-    off += snprintf(out + off, outsz - off,
-                     "    <input type='checkbox' id='cfg_copy' checked='checked' />");
     off += snprintf(out + off, outsz - off,
                      "    <button id='start' class='btn-primary'>Start install</button>");
     off += snprintf(out + off, outsz - off, "    <p id='prog'>idle</p>");
@@ -642,12 +358,6 @@ int main(int argc, char **argv)
             axmui_view_on_click(v, on_drive_click, (void *)(intptr_t)i);
     }
     axmui_view_t *v;
-    v = axmui_view_find(axmui_window_root(g_win), "cfg_extract");
-    if (v)
-        axmui_view_on_click(v, on_cfg_click, NULL);
-    v = axmui_view_find(axmui_window_root(g_win), "cfg_copy");
-    if (v)
-        axmui_view_on_click(v, on_cfg_click, NULL);
     v = axmui_view_find(axmui_window_root(g_win), "start");
     if (v)
         axmui_view_on_click(v, on_start, NULL);
