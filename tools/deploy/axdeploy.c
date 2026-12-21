@@ -1234,9 +1234,19 @@ static int install_image(const char *image, const char *target_arg,
     if (tmpbase && *tmpbase) {
         snprintf(tbuf, sizeof(tbuf), "%s/axdeploy-XXXXXX", tmpbase);
     } else {
-        snprintf(tbuf, sizeof(tbuf), "/tmp/opencode/axdeploy-XXXXXX");
+        /* Default to /tmp (aliased to /Temporary in-OS). Create it
+           if the rootfs lacks it - the slim preconfig image has no
+           Temporary directory. A pre-existing /tmp is fine. */
+        mkdir("/tmp", 0777);
+        snprintf(tbuf, sizeof(tbuf), "/tmp/axdeploy-XXXXXX");
     }
     work = mkdtemp(tbuf);
+    if (!work && tmpbase && *tmpbase) {
+        /* TMPDIR unusable (e.g. parent missing): fall back to /tmp. */
+        mkdir("/tmp", 0777);
+        snprintf(tbuf, sizeof(tbuf), "/tmp/axdeploy-XXXXXX");
+        work = mkdtemp(tbuf);
+    }
     if (!work) {
         free(target);
         gpt_free(&plan);

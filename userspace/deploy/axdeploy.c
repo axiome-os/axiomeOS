@@ -1142,7 +1142,9 @@ static int cmd_verify(const char *image)
 /* ------------------------------------------------------------------ */
 
 /* Create a directory from a mkdtemp-style template whose trailing
- * "XXXXXX" is replaced with the pid. */
+ * "XXXXXX" is replaced with the pid. A leftover directory from an
+ * interrupted earlier run (same pid) is skipped by trying
+ * pid-1, pid-2, ... suffixes. */
 static char *mkdtemp(char *template)
 {
     size_t len = strlen(template);
@@ -1152,22 +1154,27 @@ static char *mkdtemp(char *template)
         free(template);
         return NULL;
     }
-    char *dir = (char *)xmalloc(len + 1);
-    memcpy(dir, template, len + 1);
     long pid = sys_getpid();
-    char pidbuf[32];
-    int plen = snprintf(pidbuf, sizeof(pidbuf), "%ld", pid);
-    if (plen <= 0) {
+    for (int attempt = 0; attempt < 100; attempt++) {
+        char *dir = (char *)xmalloc(len + 32);
+        if (!dir)
+            return NULL;
+        memcpy(dir, template, len + 1);
+        char sbuf[32];
+        int slen = attempt == 0
+                       ? snprintf(sbuf, sizeof(sbuf), "%ld", pid)
+                       : snprintf(sbuf, sizeof(sbuf), "%ld-%d", pid, attempt);
+        if (slen <= 0 || slen >= (int)sizeof(sbuf)) {
+            free(dir);
+            return NULL;
+        }
+        memcpy(dir + len - sl, sbuf, (size_t)slen);
+        dir[len - sl + (size_t)slen] = '\0';
+        if (mkdir(dir, 0755) == 0)
+            return dir;
         free(dir);
-        return NULL;
     }
-    memcpy(dir + len - sl, pidbuf, (size_t)plen);
-    dir[len - sl + (size_t)plen] = '\0';
-    if (mkdir(dir, 0755) != 0) {
-        free(dir);
-        return NULL;
-    }
-    return dir;
+    return NULL;
 }
 
 static int install_image(const char *image, const char *target_arg,
@@ -1229,9 +1236,19 @@ static int install_image(const char *image, const char *target_arg,
     if (tmpbase && *tmpbase) {
         snprintf(tbuf, sizeof(tbuf), "%s/axdeploy-XXXXXX", tmpbase);
     } else {
-        snprintf(tbuf, sizeof(tbuf), "/tmp/opencode/axdeploy-XXXXXX");
+        /* Default to /tmp (aliased to /Temporary in-OS). Create it
+           if the rootfs lacks it - the slim preconfig image has no
+           Temporary directory. A pre-existing /tmp is fine. */
+        mkdir("/tmp", 0777);
+        snprintf(tbuf, sizeof(tbuf), "/tmp/axdeploy-XXXXXX");
     }
     work = mkdtemp(tbuf);
+    if (!work && tmpbase && *tmpbase) {
+        /* TMPDIR unusable (e.g. parent missing): fall back to /tmp. */
+        mkdir("/tmp", 0777);
+        snprintf(tbuf, sizeof(tbuf), "/tmp/axdeploy-XXXXXX");
+        work = mkdtemp(tbuf);
+    }
     if (!work) {
         free(target);
         gpt_free(&plan);

@@ -2,6 +2,7 @@
 #include "gpt.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -228,25 +229,49 @@ int gpt_plan(uint64_t total_sectors, gpt_table_t *out)
 /* gpt_write                                                        */
 /* ------------------------------------------------------------------ */
 
+static int gpt_write_at(int fd, uint64_t off, const uint8_t *buf, size_t len)
+{
+    if (lseek(fd, (long)off, SEEK_SET) < 0)
+        return -1;
+    size_t done = 0;
+    while (done < len) {
+        long n = write(fd, (const char *)buf + done, len - done);
+        if (n <= 0)
+            return -1;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static void gpt_fill_header(uint8_t header[GPT_SECTOR],
+                            uint64_t total_sectors, const uint8_t dguid[16],
+                            uint64_t my_lba, uint64_t alternate_lba,
+                            uint64_t entries_lba, uint32_t entries_crc)
+{
+    memset(header, 0, GPT_SECTOR);
+    memcpy(header, "EFI PART", 8);
+    put_le32(header + 8, 0x00010000);
+    put_le32(header + 12, 92);
+    put_le64(header + 24, my_lba);
+    put_le64(header + 32, alternate_lba);
+    put_le64(header + 40, 34);
+    put_le64(header + 48, total_sectors - 1 - GPT_ENTRIES_SECTORS - 1);
+    memcpy(header + 56, dguid, 16);
+    put_le64(header + 72, entries_lba);
+    put_le32(header + 80, GPT_ENTRIES);
+    put_le32(header + 84, GPT_ENTRY_SIZE);
+    put_le32(header + 88, entries_crc);
+    put_le32(header + 16, s_crc32(header, 92));
+}
+
 int gpt_write(const char *path, const gpt_table_t *table,
                uint64_t total_sectors)
 {
     s_crc_init();
-    uint8_t *blob = (uint8_t *)calloc(1, (size_t)total_sectors * GPT_SECTOR);
-    if (!blob) return -1;
-    /* protective MBR */
-    blob[510] = 0x55;
-    blob[511] = 0xAA;
-    blob[446] = 0x00; blob[447] = 0x00;
-    blob[448] = 0x00; blob[449] = 0x00;
-    blob[450] = 0xEE; blob[451] = 0xFF;
-    blob[452] = 0xFF; blob[453] = 0xFF;
-    put_le32(blob + 454, 1);
-    put_le32(blob + 458, (uint32_t)(total_sectors > 0xFFFFFFFF ? 0xFFFFFFFF : total_sectors - 1));
-
-    /* partition entries */
+    if (total_sectors < 34 + GPT_ENTRIES_SECTORS + 1)
+        return -1;
     uint8_t *entries = (uint8_t *)calloc(GPT_ENTRIES * GPT_ENTRY_SIZE, 1);
-    if (!entries) { free(blob); return -1; }
+    if (!entries) return -1;
     for (int i = 0; i < table->npartitions; i++) {
         uint8_t *e = entries + (size_t)i * GPT_ENTRY_SIZE;
         const uint8_t *type = NULL;
@@ -256,7 +281,7 @@ int gpt_write(const char *path, const gpt_table_t *table,
         else if (strcasecmp(table->partitions[i].type,
                             "7C3A9F1B-2D4E-4F5A-9B6C-8D7E6F5A4B3C") == 0)
             type = gpt_axfs2_guid;
-        else { free(entries); free(blob); return -1; }
+        else { free(entries); return -1; }
         memcpy(e, type, 16);
         uint8_t uniq[16];
         guid_new(uniq);
@@ -272,45 +297,50 @@ int gpt_write(const char *path, const gpt_table_t *table,
     }
     uint32_t entries_crc = s_crc32(entries, (size_t)GPT_ENTRIES * GPT_ENTRY_SIZE);
     uint64_t entries_lba = 2;
-    uint64_t backup_entries_lba = total_sectors - GPT_ENTRIES_SECTORS;
-    memcpy(blob + entries_lba * GPT_SECTOR,
-           entries, (size_t)GPT_ENTRIES * GPT_ENTRY_SIZE);
+    uint64_t backup_entries_lba = total_sectors - 1 - GPT_ENTRIES_SECTORS;
 
-    /* GPT header */
-    uint8_t header[GPT_SECTOR];
-    memset(header, 0, sizeof(header));
-    memcpy(header, "EFI PART", 8);
-    put_le32(header + 8, 0x00010000);
-    put_le32(header + 12, 92);
-    put_le32(header + 16, 0);
-    put_le32(header + 20, 0);
-    put_le64(header + 24, 1);
-    put_le64(header + 32, total_sectors - 1);
-    put_le64(header + 40, 34);
-    put_le64(header + 48, backup_entries_lba - 1);
+    uint8_t mbr[GPT_SECTOR];
+    memset(mbr, 0, sizeof(mbr));
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    mbr[450] = 0xEE; mbr[451] = 0xFF;
+    mbr[452] = 0xFF; mbr[453] = 0xFF;
+    put_le32(mbr + 454, 1);
+    put_le32(mbr + 458,
+             (uint32_t)(total_sectors > 0xFFFFFFFF ? 0xFFFFFFFF
+                                                  : total_sectors - 1));
+
     uint8_t dguid[16];
     guid_new(dguid);
-    memcpy(header + 56, dguid, 16);
-    put_le64(header + 72, entries_lba);
-    put_le32(header + 80, GPT_ENTRIES);
-    put_le32(header + 84, GPT_ENTRY_SIZE);
-    put_le32(header + 88, entries_crc);
-    put_le32(header + 16, s_crc32(header, 92));
-    memcpy(blob + GPT_SECTOR, header, GPT_SECTOR);
+    uint8_t header[GPT_SECTOR];
+    uint8_t back[GPT_SECTOR];
+    gpt_fill_header(header, total_sectors, dguid, 1, total_sectors - 1,
+                    entries_lba, entries_crc);
+    gpt_fill_header(back, total_sectors, dguid, total_sectors - 1, 1,
+                    backup_entries_lba, entries_crc);
 
-    FILE *f = fopen(path, "wb");
-    if (!f) { free(entries); free(blob); return -1; }
-    if (fwrite(blob, 1, (size_t)total_sectors * GPT_SECTOR, f)
-            != (size_t)total_sectors * GPT_SECTOR) {
-        fclose(f);
-        free(entries);
-        free(blob);
-        return -1;
-    }
-    fclose(f);
+    /* Write only the GPT structures at their final offsets. The
+       rest of the target keeps its previous contents (the mkfs
+       steps that follow overwrite the partitions). Building and
+       writing a whole-disk zero blob instead would need a
+       total_sectors * GPT_SECTOR allocation, which cannot be
+       satisfied in-OS. O_TRUNC is deliberately not used: for
+       block device targets (devfs vnodes) vfs_truncate fails,
+       which would make open(O_TRUNC) fail; callers size the
+       target (image file or device capacity) already. */
+    int fd = open(path, O_WRONLY | O_CREAT, 0644);
+    if (fd < 0) { free(entries); return -1; }
+    int ok = gpt_write_at(fd, 0, mbr, GPT_SECTOR) == 0 &&
+             gpt_write_at(fd, GPT_SECTOR, header, GPT_SECTOR) == 0 &&
+             gpt_write_at(fd, entries_lba * GPT_SECTOR, entries,
+                          (size_t)GPT_ENTRIES * GPT_ENTRY_SIZE) == 0 &&
+             gpt_write_at(fd, backup_entries_lba * GPT_SECTOR, entries,
+                          (size_t)GPT_ENTRIES * GPT_ENTRY_SIZE) == 0 &&
+             gpt_write_at(fd, (total_sectors - 1) * GPT_SECTOR, back,
+                          GPT_SECTOR) == 0;
+    close(fd);
     free(entries);
-    free(blob);
-    return 0;
+    return ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ */
