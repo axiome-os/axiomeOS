@@ -106,11 +106,16 @@ static void build_boot_sector(uint8_t *bs, uint64_t total_sectors,
     put_le32(bs + 28, 0);   /* hidden sectors */
     put_le32(bs + 32, (uint32_t)total_sectors);
     put_le32(bs + 36, fatsz32);
-    bs[40] = 0;
-    bs[41] = 0;
-    bs[42] = 0x29;
-    put_le32(bs + 43, 0);   /* volume id */
+    put_le16(bs + 40, 0);   /* ext flags: mirror both FATs */
+    put_le16(bs + 42, 0);   /* filesystem version 0.0 */
     put_le32(bs + 44, 2);   /* root cluster (FAT32) */
+    put_le16(bs + 48, 0);   /* FSInfo sector (none) */
+    put_le16(bs + 50, 0);   /* backup boot sector (none) */
+    /* Extended boot signature and volume id belong at offsets 66/67:
+       firmware FAT drivers reject the volume when 0x29 is missing
+       there (it was previously written at 42, the FS version field). */
+    bs[66] = 0x29;
+    put_le32(bs + 67, 0);   /* volume id */
     /* volume label (11 bytes) and fs type, at the offsets mtools
      * uses (label at 71, fstype at 82). */
     size_t n = strlen(label ? label : "");
