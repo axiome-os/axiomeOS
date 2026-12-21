@@ -738,9 +738,9 @@ static int build_esp(const char *target, const char *staging,
         free(part_path);
         return -1;
     }
-    char *argv[7] = {"/bin/mkfs.vfat", "-F", "32", "-n", "BOOT", part_path,
+    char *argv[7] = {"/bin/mkfs_vfat", "-F", "32", "-n", "BOOT", part_path,
                      NULL};
-    if (run_checked("mkfs.vfat", argv) != 0) {
+    if (run_checked("mkfs_vfat", argv) != 0) {
         gpt_free(&ptotal);
         free(part_path);
         return -1;
