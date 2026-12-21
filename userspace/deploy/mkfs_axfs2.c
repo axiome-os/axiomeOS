@@ -244,30 +244,57 @@ static int build_tree(const char *manifest_path)
 }
 
 /* ---- AXFS2 block I/O over the partition buffer ---- */
-struct ramdisk {
-    uint8_t *data;
-    size_t size;
+/* Block-backed volume storage: reads/writes go straight to the
+   target fd at the partition offset. The host tool formats a
+   whole-partition RAM image first, but a ~960 MiB partition cannot
+   be calloc'd in a 512 MiB guest; formatting in place needs only
+   block-sized buffers. Blocks the formatter never writes keep
+   their previous device contents (zeros on a fresh target);
+   allocatable-block contents are never exposed read-before-write
+   (file writes always land whole blocks, holes read as zeros). */
+struct fd_disk {
+    int fd;
+    uint64_t base;       /* byte offset of the partition start */
+    uint64_t size;       /* partition size in bytes */
 };
 
-static int ram_read(void *ctx, uint64_t block, void *buf, size_t len)
+static int fd_read(void *ctx, uint64_t block, void *buf, size_t len)
 {
-    struct ramdisk *d = (struct ramdisk *)ctx;
+    struct fd_disk *d = (struct fd_disk *)ctx;
     if (block * AXFS2_BLOCK_SIZE + len > d->size)
         return -1;
-    __builtin_memcpy(buf, d->data + block * AXFS2_BLOCK_SIZE, len);
+    if (lseek(d->fd, (long)(d->base + block * AXFS2_BLOCK_SIZE),
+              SEEK_SET) < 0)
+        return -1;
+    size_t done = 0;
+    while (done < len) {
+        long n = read(d->fd, (char *)buf + done, len - done);
+        if (n <= 0)
+            return -1;
+        done += (size_t)n;
+    }
     return 0;
 }
 
-static int ram_write(void *ctx, uint64_t block, const void *buf, size_t len)
+static int fd_write(void *ctx, uint64_t block, const void *buf, size_t len)
 {
-    struct ramdisk *d = (struct ramdisk *)ctx;
+    struct fd_disk *d = (struct fd_disk *)ctx;
     if (block * AXFS2_BLOCK_SIZE + len > d->size)
         return -1;
-    __builtin_memcpy(d->data + block * AXFS2_BLOCK_SIZE, buf, len);
+    if (lseek(d->fd, (long)(d->base + block * AXFS2_BLOCK_SIZE),
+              SEEK_SET) < 0)
+        return -1;
+    size_t done = 0;
+    while (done < len) {
+        long n = write(d->fd, (const char *)buf + done, len - done);
+        if (n <= 0)
+            return -1;
+        done += (size_t)n;
+    }
     return 0;
 }
 
-static int ram_flush(void *ctx)
+static int fd_flush(void *ctx)
 {
     (void)ctx;
     return 0;
@@ -416,17 +443,6 @@ static int refresh_free_counts(struct axfs2_volume *v)
 }
 
 /* Write a whole buffer to fd, retrying on short writes. */
-static int write_all(int fd, const uint8_t *buf, size_t len)
-{
-    size_t done = 0;
-    while (done < len) {
-        long n = write(fd, buf + done, len - done);
-        if (n <= 0)
-            return -1;
-        done += (size_t)n;
-    }
-    return 0;
-}
 
 int main(int argc, char **argv)
 {
@@ -459,14 +475,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    uint8_t *img = (uint8_t *)calloc((size_t)part_blocks,
-                                       AXFS2_BLOCK_SIZE);
-    if (!img) {
-        printf("mkfs_axfs2: out of memory\n");
+    int fd = open(img_path, O_RDWR);
+    if (fd < 0) {
+        printf("mkfs_axfs2: cannot open %s\n", img_path);
         return 1;
     }
-    struct ramdisk disk = { img, (size_t)part_blocks * AXFS2_BLOCK_SIZE };
-    struct axfs2_block_ops ops = { ram_read, ram_write, ram_flush };
+    struct fd_disk disk = { fd, part_offset * SECTOR_SIZE,
+                            part_blocks * AXFS2_BLOCK_SIZE };
+    struct axfs2_block_ops ops = { fd_read, fd_write, fd_flush };
 
     struct axfs2_volume v;
     /* Format with spare inode slots beyond the populated ones:
@@ -475,29 +491,16 @@ int main(int argc, char **argv)
     if (axfs2_volume_create(&v, &ops, &disk, part_blocks,
                             (uint64_t)g_nnodes + 1024) != 0) {
         printf("mkfs_axfs2: volume create failed\n");
+        close(fd);
         return 1;
     }
     if (populate_volume(&v) != 0) {
         printf("mkfs_axfs2: populate failed\n");
+        close(fd);
         return 1;
     }
     if (refresh_free_counts(&v) != 0) {
         printf("mkfs_axfs2: refresh failed\n");
-        return 1;
-    }
-
-    int fd = open(img_path, O_RDWR);
-    if (fd < 0) {
-        printf("mkfs_axfs2: cannot open %s\n", img_path);
-        return 1;
-    }
-    if (lseek(fd, (long)(part_offset * SECTOR_SIZE), SEEK_SET) < 0) {
-        printf("mkfs_axfs2: seek failed\n");
-        close(fd);
-        return 1;
-    }
-    if (write_all(fd, img, (size_t)part_blocks * AXFS2_BLOCK_SIZE) != 0) {
-        printf("mkfs_axfs2: write failed\n");
         close(fd);
         return 1;
     }
