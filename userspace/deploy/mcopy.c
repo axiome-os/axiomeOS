@@ -12,13 +12,14 @@
 #define MAX_PATH 1024
 #define MAX_ENTS 64
 
-/* Parse argv: -i <img>, <src>, and a ::<dest> target. */
+/* Parse argv: -i <img> plus two positional paths, kept in order.
+ * Like mtools, the one starting with "::" is the image side and the
+ * other is the host side; the last argument is the destination. */
 static int parse_args(int argc, char **argv, const char **img,
-                      const char **src, const char **target)
+                      const char **pos)
 {
     *img = NULL;
-    *src = NULL;
-    *target = NULL;
+    int npos = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-i") == 0) {
             if (i + 1 >= argc) {
@@ -26,19 +27,54 @@ static int parse_args(int argc, char **argv, const char **img,
                 return -1;
             }
             *img = argv[++i];
-        } else if (argv[i][0] == ':' && argv[i][1] == ':') {
-            *target = argv[i];
-        } else if (*src == NULL) {
-            *src = argv[i];
+        } else if (npos < 2) {
+            pos[npos++] = argv[i];
         } else {
             printf("mcopy: unexpected argument %s\n", argv[i]);
             return -1;
         }
     }
-    if (*img == NULL || *src == NULL || *target == NULL) {
-        printf("mcopy: usage: mcopy -i <img> <src> ::<dest>\n");
+    if (*img == NULL || npos != 2) {
+        printf("mcopy: usage: mcopy -i <img> <src> ::<dest>\n"
+               "       mcopy -i <img> ::<src> <dest>\n");
         return -1;
     }
+    return 0;
+}
+
+/* Resolve a ::-path to the first cluster and size of a file in the
+ * image (8.3 names, case-insensitive). 0 / -1. */
+static int fat_path_lookup(fatimg_t *fi, const char *path,
+                           uint32_t *first, uint32_t *size)
+{
+    char buf[MAX_PATH];
+    size_t n = strlen(path);
+    if (n >= sizeof(buf))
+        return -1;
+    memcpy(buf, path, n + 1);
+    uint32_t cur = fi->root_clus;
+    uint32_t clus = 0, sz = 0;
+    for (char *tok = strtok(buf, "/"); tok;
+         tok = strtok(NULL, "/")) {
+        uint8_t nm[11];
+        char name11[12];
+        fatimg_name_to_8_3(tok, nm);
+        memcpy(name11, nm, 11);
+        name11[11] = '\0';
+        int idx = fatimg_dir_find(fi, cur, name11);
+        if (idx < 0)
+            return -1;
+        uint8_t e[32];
+        if (fatimg_dir_entry(fi, cur, idx, e) != 0)
+            return -1;
+        clus = ((uint32_t)e[26] | ((uint32_t)e[27] << 8)) |
+               (((uint32_t)e[20] | ((uint32_t)e[21] << 8)) << 16);
+        sz = (uint32_t)e[28] | ((uint32_t)e[29] << 8) |
+             ((uint32_t)e[30] << 16) | ((uint32_t)e[31] << 24);
+        cur = clus;
+    }
+    *first = clus;
+    *size = sz;
     return 0;
 }
 
@@ -257,23 +293,53 @@ static int copy_path(fatimg_t *fi, const char *src,
 int main(int argc, char **argv)
 {
     const char *img = NULL;
-    const char *src = NULL;
-    const char *target = NULL;
-    if (parse_args(argc, argv, &img, &src, &target) != 0)
+    const char *pos[2] = {NULL, NULL};
+    if (parse_args(argc, argv, &img, pos) != 0)
         return 1;
     fatimg_t fi;
     if (fatimg_open(img, &fi) != 0) {
         printf("mcopy: cannot open FAT image %s\n", img);
         return 1;
     }
-    const char *dest = target + 2;
-    while (*dest == '/')
-        dest++;
-    if (copy_path(&fi, src, dest) != 0) {
-        fatimg_close(&fi);
-        return 1;
+    int rc = 0;
+    if (pos[0][0] == ':' && pos[0][1] == ':') {
+        /* image -> host extraction */
+        const char *fat_src = pos[0] + 2;
+        while (*fat_src == '/')
+            fat_src++;
+        uint32_t first = 0, size = 0;
+        if (fat_path_lookup(&fi, fat_src, &first, &size) != 0) {
+            printf("mcopy: %s not found in image\n", fat_src);
+            rc = 1;
+        } else {
+            uint8_t *data = size ? (uint8_t *)malloc(size) : NULL;
+            int fd = -1;
+            if ((size && !data) ||
+                (size && fatimg_read_data(&fi, first, data, size) != 0) ||
+                (fd = open(pos[1], O_WRONLY | O_CREAT | O_TRUNC)) < 0) {
+                printf("mcopy: cannot extract %s\n", fat_src);
+                rc = 1;
+            } else {
+                size_t done = 0;
+                while (done < size) {
+                    long w = write(fd, data + done, size - done);
+                    if (w <= 0) { rc = 1; break; }
+                    done += (size_t)w;
+                }
+            }
+            if (fd >= 0)
+                close(fd);
+            free(data);
+        }
+    } else {
+        const char *dest = pos[1] + 2;
+        while (*dest == '/')
+            dest++;
+        if (copy_path(&fi, pos[0], dest) != 0)
+            rc = 1;
     }
-    printf("mcopy: copy done\n");
+    if (rc == 0)
+        printf("mcopy: copy done\n");
     fatimg_close(&fi);
-    return 0;
+    return rc;
 }
