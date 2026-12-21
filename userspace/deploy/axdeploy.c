@@ -833,12 +833,21 @@ static int build_esp(const char *target, const char *staging,
     }
     /* Also install the UEFI fallback bootloader if the tree provides it. */
     const char *repo_boot = find_repo_bootloader();
+    char *stage_boot = NULL;
+    if (!repo_boot) {
+        /* In-OS there is no repo checkout: use the bootloader from
+           the extracted image staging tree instead. */
+        stage_boot = join_path(boot_dir, "axboot.efi");
+        if (path_is_file(stage_boot))
+            repo_boot = stage_boot;
+    }
     if (repo_boot) {
         char *fat_dest = s_concat("::", "EFI/BOOT/BOOTX64.EFI");
         char *mcopy_argv[6] = {"/bin/mcopy", "-i", part_path, (char *)repo_boot,
                                fat_dest, NULL};
         if (run_checked("mcopy", mcopy_argv) != 0) {
             free(fat_dest);
+            free(stage_boot);
             strlist_free(&needed);
             strlist_free(&boot_entries);
             gpt_free(&ptotal);
@@ -848,6 +857,7 @@ static int build_esp(const char *target, const char *staging,
         }
         free(fat_dest);
     }
+    free(stage_boot);
     /* Write the ESP partition back into the target. */
     if (copy_partition(target, esp->first_lba, part_sectors,
                        part_path) != 0) {
