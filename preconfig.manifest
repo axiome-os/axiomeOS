@@ -1,5 +1,10 @@
 Binaries/         0755  0  0  d
 Binaries/axinstall   0755  0  0  f  bin:userspace/axinstall.elf
+Binaries/axdeploy   0755  0  0  f  bin:userspace/axdeploy.elf
+Binaries/mkfs_vfat  0755  0  0  f  bin:userspace/mkfs_vfat.elf
+Binaries/mcopy      0755  0  0  f  bin:userspace/mcopy.elf
+Binaries/mmd        0755  0  0  f  bin:userspace/mmd.elf
+Binaries/mkfs_axfs2 0755  0  0  f  bin:userspace/mkfs_axfs2.elf
 Binaries/axdisplay-server   0755  0  0  f  bin:userspace/axdisplay-server.elf
 Binaries/init      0755  0  0  f  bin:userspace/init.elf
 Libraries/        0755  0  0  d

@@ -134,6 +134,9 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	find uptime free which timeout journal truncate fault_test hog wdtest quotatest \
 	axpreinstall axinstall
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
+# In-OS deploy tool ELFs (userspace/<tool>.elf).
+DEPLOY_ELF_PROGS := axdeploy mkfs_vfat mcopy mmd mkfs_axfs2
+DEPLOY_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(DEPLOY_ELF_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
@@ -202,7 +205,7 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
-userspace: $(USER_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL)
+userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL)
 	@:
 
 $(BUILD_DIR)/user_crt0.o: userspace/libc/crt0.c $(USER_HEADERS)
@@ -283,6 +286,49 @@ $(BUILD_DIR)/deploy/axfs2_core/%.o: fs/axfs2/core/%.c
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) $(AXFS2_CORE_INC) -c $< -o $@
 
+# In-OS deploy tool ELFs (cross link step). Each tool links its
+# own object plus the objects it needs, with crt0 and the
+# userspace libc (the same link recipe as userspace/%.elf).
+AXDEPLOY_ELF_OBJS := $(BUILD_DIR)/deploy/axdeploy.o \
+	$(BUILD_DIR)/deploy/deploylib.o \
+	$(BUILD_DIR)/deploy/gpt.o \
+	$(BUILD_DIR)/deploy/json.o \
+	$(BUILD_DIR)/deploy/tar.o \
+	$(BUILD_DIR)/deploy/axfs2_manifest.o
+MKSFVFAT_ELF_OBJS := $(BUILD_DIR)/deploy/mkfs_vfat.o
+MCOPY_ELF_OBJS := $(BUILD_DIR)/deploy/mcopy.o $(BUILD_DIR)/deploy/fatimg.o
+MMD_ELF_OBJS := $(BUILD_DIR)/deploy/mmd.o $(BUILD_DIR)/deploy/fatimg.o
+MKFSAXFS2_ELF_OBJS := $(BUILD_DIR)/deploy/mkfs_axfs2.o \
+	$(BUILD_DIR)/deploy/axfs2_core/volume.o \
+	$(BUILD_DIR)/deploy/axfs2_core/dir.o \
+	$(BUILD_DIR)/deploy/axfs2_core/extent_tree.o \
+	$(BUILD_DIR)/deploy/axfs2_core/file.o
+
+userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
+	@mkdir -p $(@D)
+	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
+		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+
+userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
+	@mkdir -p $(@D)
+	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
+		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+
+userspace/mcopy.elf: $(MCOPY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
+	@mkdir -p $(@D)
+	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
+		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+
+userspace/mmd.elf: $(MMD_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
+	@mkdir -p $(@D)
+	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
+		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+
+userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
+	@mkdir -p $(@D)
+	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
+		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+
 # Host-side AXFS2 formatter (enhanced to take a disk image + offset).
 $(BUILD_DIR)/kernel/mkfs_axfs2: tools/mkfs_axfs2.c \
 	fs/axfs2/core/volume.c fs/axfs2/core/dir.c fs/axfs2/core/file.c \
@@ -350,7 +396,9 @@ $(ROOT_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 root_manifest.txt $(MANIFEST_BINS)
 
 # Preconfiguration disk image: boot partition (boot.fat) + axfs2 root
 # (build/preconfig.axfs) built from preconfig.manifest (Binaries/
-# axinstall, Binaries/axdisplay-server, Binaries/init ->
+# axinstall, Binaries/axdeploy, Binaries/mkfs_vfat, Binaries/mcopy,
+# Binaries/mmd, Binaries/mkfs_axfs2, Binaries/axdisplay-server,
+# Binaries/init ->
 # init.elf, Libraries/libc.sl, Libraries/axmui.sl,
 # System/Configuration/axiome-init.conf, images/axiomeOS.aximage).
 PRECONFIG_AXFS := $(BUILD_DIR)/preconfig.axfs
@@ -359,7 +407,10 @@ PRECONFIG_IMG := $(BUILD_DIR)/preconfig.img
 $(PRECONFIG_AXFS): $(BUILD_DIR)/kernel/mkfs_axfs2 preconfig.manifest \
 		userspace/init.elf userspace/axinstall.elf \
 		userspace/axdisplay-server.elf userspace/axmui.sl \
-		config/axiome-install.conf $(AXIMAGE)
+		config/axiome-install.conf $(AXIMAGE) \
+		userspace/axdeploy.elf userspace/mkfs_vfat.elf \
+		userspace/mcopy.elf userspace/mmd.elf \
+		userspace/mkfs_axfs2.elf
 	@mkdir -p $(@D)
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=512 count=$(ROOT_PART_SECTORS) 2>/dev/null

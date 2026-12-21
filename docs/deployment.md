@@ -709,9 +709,11 @@ axiomeOS disk image path. `make preconfig` assembles
 `build/preconfig.img`: a 256MB MBR disk whose first partition is
 the FAT32 ESP (boot.fat) and whose second partition is an axfs2
 root. The axfs2 root is built from `preconfig.manifest` and holds
-`Binaries/axinstall` (the GUI installer), `Binaries/axdisplay-server`,
+`Binaries/axinstall` (the GUI installer), `Binaries/axdeploy`,
+`Binaries/mkfs_vfat`, `Binaries/mcopy`, `Binaries/mmd`,
+`Binaries/mkfs_axfs2`, `Binaries/axdisplay-server`,
 `Binaries/init` (aliased to the init service manager), the minimal
-service config `System/Configuration/axiome-init.conf` (only the
+service config `System/Configuration/axiome-install.conf` (only the
 display server and GUI installer services), `Libraries/libc.sl`,
 `Libraries/axmui.sl` and `images/axiomeOS.aximage`. The display
 server service command carries the `--no-session` flag, so the

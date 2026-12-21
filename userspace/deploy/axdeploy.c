@@ -667,7 +667,7 @@ static int fat_read_file(const char *part_path, const char *fat_path,
                          uint8_t **data_out, size_t *len_out)
 {
     char *out_path = s_concat(part_path, ".out");
-    char *argv[6] = {"mcopy", "-i", (char *)part_path,
+    char *argv[6] = {"/bin/mcopy", "-i", (char *)part_path,
                      (char *)fat_path, out_path, NULL};
     if (run_checked("mcopy", argv) != 0) {
         free(out_path);
@@ -738,7 +738,7 @@ static int build_esp(const char *target, const char *staging,
         free(part_path);
         return -1;
     }
-    char *argv[7] = {"mkfs.vfat", "-F", "32", "-n", "BOOT", part_path,
+    char *argv[7] = {"/bin/mkfs.vfat", "-F", "32", "-n", "BOOT", part_path,
                      NULL};
     if (run_checked("mkfs.vfat", argv) != 0) {
         gpt_free(&ptotal);
@@ -792,7 +792,7 @@ static int build_esp(const char *target, const char *staging,
     qsort(needed.items, (size_t)needed.n, sizeof(char *), s_needed_dir_cmp);
     for (int i = 0; i < needed.n; i++) {
         char *fat_dir = s_concat("::", needed.items[i]);
-        char *mmd_argv[5] = {"mmd", "-i", part_path, fat_dir, NULL};
+        char *mmd_argv[5] = {"/bin/mmd", "-i", part_path, fat_dir, NULL};
         if (run_checked("mmd", mmd_argv) != 0) {
             free(fat_dir);
             strlist_free(&needed);
@@ -815,7 +815,7 @@ static int build_esp(const char *target, const char *staging,
         }
         const char *dest = esp_dest(rel);
         char *fat_dest = s_concat("::", dest);
-        char *mcopy_argv[6] = {"mcopy", "-i", part_path, src, fat_dest,
+        char *mcopy_argv[6] = {"/bin/mcopy", "-i", part_path, src, fat_dest,
                                NULL};
         if (run_checked("mcopy", mcopy_argv) != 0) {
             free(src);
@@ -834,7 +834,7 @@ static int build_esp(const char *target, const char *staging,
     const char *repo_boot = find_repo_bootloader();
     if (repo_boot) {
         char *fat_dest = s_concat("::", "EFI/BOOT/BOOTX64.EFI");
-        char *mcopy_argv[6] = {"mcopy", "-i", part_path, (char *)repo_boot,
+        char *mcopy_argv[6] = {"/bin/mcopy", "-i", part_path, (char *)repo_boot,
                                fat_dest, NULL};
         if (run_checked("mcopy", mcopy_argv) != 0) {
             free(fat_dest);
@@ -1259,10 +1259,9 @@ static int install_image(const char *image, const char *target_arg,
     if (axfs2_manifest_from_tree(system_dir, manifest_path) != 0)
         goto out;
     const char *mk = (mkfs_axfs2 && *mkfs_axfs2) ? mkfs_axfs2
-                                                    : "build/kernel/mkfs_axfs2";
+                                                    : "/bin/mkfs_axfs2";
     if (!path_is_file(mk)) {
-        failf("mkfs_axfs2 not found at %s; build it with `make kernel`",
-              mk);
+        failf("mkfs_axfs2 not found at %s", mk);
         goto out;
     }
     char first_lba[32];
