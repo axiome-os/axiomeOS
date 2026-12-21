@@ -531,7 +531,8 @@ static int s_run_argv(char *const argv[], char **out, size_t *outlen)
             *outlen = 0;
         return -1;
     }
-    if (dup2(fds[1], 1) != 0 || dup2(fds[1], 2) != 0) {
+    /* dup2 returns the new fd on success (1/2 here), not 0. */
+    if (dup2(fds[1], 1) < 0 || dup2(fds[1], 2) < 0) {
         close(saved_stdout);
         close(saved_stderr);
         close(fds[0]);
