@@ -8,6 +8,53 @@
 static unsigned char heap[HEAP_SIZE];
 static int heap_init = 0;
 
+/* Large allocations (>= MMAP_THRESHOLD) come from anonymous mmap
+   instead of the fixed 4 MiB static heap: tools that read whole
+   files (e.g. axdeploy reading an 8.8 MiB installer image) cannot
+   be served by the heap at all. The kernel mmap ABI takes an
+   explicit target address; a bump allocator over a VA region well
+   above the ELF load area hands out disjoint ranges. (The region
+   must sit above every possible image/heap address: the loader
+   slides images to 0x18000000000, so a base below that would make
+   heap pointers look like mmap pointers to free()/realloc().)
+   Freed ranges are unmapped but the bump never rewinds, so VA is
+   spent monotonically while physical frames are always returned.
+   The first page of each allocation stores the total mapped
+   length for free()/realloc(). */
+#define MMAP_PAGE_SIZE 4096UL
+#define MMAP_THRESHOLD (32UL * 1024)
+#define MMAP_BASE 0x20000000000ULL
+static uint64_t s_mmap_bump;
+
+static void *malloc_mmap(size_t n)
+{
+    if (n > (size_t)-1 - 2 * MMAP_PAGE_SIZE) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t total = (n + MMAP_PAGE_SIZE + (MMAP_PAGE_SIZE - 1)) &
+                   ~(MMAP_PAGE_SIZE - 1);
+    if (!s_mmap_bump)
+        s_mmap_bump = MMAP_BASE;
+    uint64_t addr = s_mmap_bump;
+    void *r = mmap(-1, 0, addr, total, 0, 0);
+    if (r != (void *)addr) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    *(size_t *)addr = total;
+    s_mmap_bump = addr + total;
+    return (void *)(addr + MMAP_PAGE_SIZE);
+}
+
+static int is_mmap_ptr(const void *p)
+{
+    /* Only pointers this allocator handed out: inside the bump
+       range (heap/image pointers live below MMAP_BASE). */
+    uintptr_t up = (uintptr_t)p;
+    return up >= MMAP_BASE && up < (uintptr_t)s_mmap_bump;
+}
+
 char **environ;
 
 /* Set by crt0 from the initial stack's envp vector before main() runs.
@@ -80,6 +127,9 @@ void *malloc(size_t n)
 {
     if (n == 0)
         return NULL;
+    /* Large requests bypass the fixed heap via mmap (see above). */
+    if (n >= MMAP_THRESHOLD)
+        return malloc_mmap(n);
     /* Bound before ALIGN16: n near SIZE_MAX wrapped the alignment
        to a tiny allocation that callers then overflowed. */
     if (n > HEAP_SIZE)
@@ -118,6 +168,17 @@ void free(void *p)
        and double-frees used to corrupt the free list (a double-free
        could manufacture overlapping free blocks via merge). */
     uintptr_t up = (uintptr_t)p;
+    if (is_mmap_ptr(p)) {
+        /* Large mmap allocation: the length word sits one page
+           below the returned pointer. Validate it before trusting
+           it for the unmap length. */
+        uintptr_t base = up - MMAP_PAGE_SIZE;
+        size_t total = *(size_t *)base;
+        if (total && (total % MMAP_PAGE_SIZE) == 0 &&
+            base + total <= (uintptr_t)s_mmap_bump)
+            munmap((uint64_t)base, total);
+        return;
+    }
     if (up < (uintptr_t)(heap + BLOCK_SIZE) ||
         up >= (uintptr_t)(heap + HEAP_SIZE))
         return;
@@ -157,7 +218,20 @@ void *realloc(void *ptr, size_t size)
         free(ptr);
         return NULL;
     }
-    
+
+    if (is_mmap_ptr(ptr)) {
+        size_t old_size = *(size_t *)((char *)ptr - MMAP_PAGE_SIZE) -
+                          MMAP_PAGE_SIZE;
+        if (old_size >= size)
+            return ptr;
+        void *new_ptr = malloc(size);
+        if (!new_ptr)
+            return NULL;
+        memcpy(new_ptr, ptr, old_size < size ? old_size : size);
+        free(ptr);
+        return new_ptr;
+    }
+
     block_t *block = (block_t *)((char *)ptr - BLOCK_SIZE);
     
     /* If the block is already large enough, return it */
