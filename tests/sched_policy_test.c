@@ -346,10 +346,12 @@ static void test_oracle_fuzz(void)
         uint64_t sl = sched_qos_slice_ns(qs[i]);
         if (i % 4 == 0)
             sl = 1000000;
+        if (i % 3 == 0)
+            sl = 200000;
         th[i].ent.slice_ns = (uint32_t)sl;
         sim_insert(i);
     }
-    for (int iter = 0; iter < 20000; iter++)
+    for (int iter = 0; iter < 1000000; iter++)
     {
         int idx = sim_pick();
         int any = 0;
@@ -392,7 +394,7 @@ static void test_oracle_fuzz(void)
             }
         }
     }
-    printf("  oracle fuzz 20000 iters ok\n");
+    printf("  oracle fuzz 1000000 iters ok\n");
 }
 
 static void test_dl_tree_order(void)

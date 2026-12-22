@@ -2,6 +2,7 @@
 #include "stdlib.h"
 #include "string.h"
 #include "time.h"
+#include "signal.h"
 #include "syscall.h"
 
 /* In-OS scheduler checks (synthesis_scheduler.md §12):
@@ -249,10 +250,11 @@ static int run_latency(void)
     int rc = sys_setqos(AX_QOS_INTERACTIVE);
     printf("SCHEDTEST latency setqos_rc=%d\n", rc);
     fflush(stdout);
+    long hogs[2];
     for (int i = 0; i < 2; i++)
     {
-        long hog = sys_fork();
-        if (hog == 0)
+        hogs[i] = sys_fork();
+        if (hogs[i] == 0)
         {
             for (;;)
                 ;
@@ -266,6 +268,17 @@ static int run_latency(void)
         usleep(1000);
         uint64_t t1 = now_us();
         lat[i] = (t1 > t0 + 1000) ? (t1 - t0 - 1000) : 0;
+    }
+    /* Stop the load hogs: they never exit on their own. */
+    for (int i = 0; i < 2; i++)
+    {
+        if (hogs[i] > 0)
+            kill((int)hogs[i], 9);
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        if (hogs[i] > 0)
+            sys_waitpid((int)hogs[i], 0);
     }
     qsort(lat, N, sizeof(lat[0]), cmp_ul);
     unsigned long p50 = lat[N / 2];
