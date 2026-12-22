@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_ENTS 64
+#define MAX_ENTS 1024
 
 /* ------------------------------------------------------------------ */
 /* small helpers                                                     */
@@ -98,17 +98,36 @@ static void strlist_sort(strlist_t *l)
 
 static int list_dir(const char *dir, strlist_t *out)
 {
-    struct vfs_dirent ents[MAX_ENTS];
-    int n = readdir(dir, ents, MAX_ENTS);
-    if (n < 0)
+    /* readdir is stateless (each call re-lists from the start) and the
+       kernel caps one call at MAX_ENTS entries, so ask for the cap in
+       one go. The array is heap-backed: MAX_ENTS vfs_dirents do not
+       fit the 128 KiB user stack. A full result means truncation -
+       fail instead of silently writing an incomplete rootfs. */
+    struct vfs_dirent *ents =
+        (struct vfs_dirent *)malloc(sizeof(*ents) * MAX_ENTS);
+    if (!ents)
         return -1;
+    int n = readdir(dir, ents, MAX_ENTS);
+    if (n < 0) {
+        free(ents);
+        return -1;
+    }
+    if (n >= MAX_ENTS) {
+        printf("axfs2_manifest: %s has more than %d entries\n",
+               dir, MAX_ENTS);
+        free(ents);
+        return -1;
+    }
     for (int i = 0; i < n; i++) {
         if (strcmp(ents[i].name, ".") == 0 ||
             strcmp(ents[i].name, "..") == 0)
             continue;
-        if (strlist_add(out, ents[i].name) != 0)
+        if (strlist_add(out, ents[i].name) != 0) {
+            free(ents);
             return -1;
+        }
     }
+    free(ents);
     return 0;
 }
 
