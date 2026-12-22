@@ -95,6 +95,28 @@ static uint64_t read_count64(const char *path)
     return (uint64_t)read_count(path);
 }
 
+/* Owner-aware futex lock over a shared word (slow path in the kernel). */
+static void ax_lock(volatile int *l)
+{
+    int me = (int)sys_getpid();
+    for (;;)
+    {
+        if (__sync_bool_compare_and_swap(l, 0, me))
+            return;
+        sys_futex(FUTEX_LOCK, l);
+        /* kernel returns once it owns the word */
+        if (*l == me)
+            return;
+    }
+}
+
+static void ax_unlock(volatile int *l)
+{
+    /* The kernel release also wakes a queued waiter, so it is always
+     * taken (the lock fast path above still avoids the syscall). */
+    sys_futex(FUTEX_UNLOCK, l);
+}
+
 static int wait_child(long pid)
 {
     int status = 0;
@@ -143,6 +165,102 @@ static int run_pair(int qos_a, const char *label_a, int qos_b,
     printf("SCHEDTEST pair done\n");
     fflush(stdout);
     return 0;
+}
+
+/* Priority-inversion probe (§12 step 3): a Background holder owns a
+ * lock, a Utility waiter wants it, and Default hogs load the CPU.
+ * use_futex=0: the waiter spins (no donation possible). use_futex=1:
+ * the waiter blocks in the owner-aware futex (kernel donates its
+ * context to the holder). Returns the waiter's measured latency (ms). */
+static unsigned long run_inv(int use_futex)
+{
+    long id = shm_create(4096);
+    if (id < 0)
+        return 0;
+    volatile int *lock = shm_attach(id);
+    volatile unsigned long *lat = (volatile unsigned long *)(lock + 1);
+    volatile unsigned long *ready = (volatile unsigned long *)(lock + 2);
+    *lock = 0;
+    *lat = 0;
+    *ready = 0;
+
+    long holder = sys_fork();
+    if (holder == 0)
+    {
+        sys_setqos(AX_QOS_BACKGROUND);
+        ax_lock(lock);
+        /* Fixed work (wall clock can step under QEMU). */
+        volatile unsigned long acc = 0;
+        for (unsigned long i = 0; i < 40000000UL; i++)
+            acc += i * 2654435761UL >> 13;
+        ax_unlock(lock);
+        sys_exit(0);
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        long hog = sys_fork();
+        if (hog == 0)
+        {
+            volatile unsigned long acc = 0;
+            for (unsigned long k = 0; k < 400000000UL; k++)
+                acc += (unsigned long)i * 2654435761UL;
+            sys_exit(0);
+        }
+    }
+    long waiter = sys_fork();
+    if (waiter == 0)
+    {
+        sys_setqos(AX_QOS_UTILITY);
+        usleep(30000); /* let the holder take the lock first */
+        uint64_t t0 = now_us();
+        if (use_futex)
+            ax_lock(lock);
+        else
+        {
+            while (*lock != 0)
+                ;
+            int me = (int)sys_getpid();
+            while (!__sync_bool_compare_and_swap(lock, 0, me))
+                ;
+        }
+        *lat = now_us() - t0;
+        ax_unlock(lock);
+        sys_exit(0);
+    }
+    wait_child(holder);
+    wait_child(waiter);
+    unsigned long v = *lat;
+    return v / 1000; /* ms */
+}
+
+/* Sync IPC smoke (§8): the child receives on a synchronous channel,
+ * the parent sends (blocking until consumed) and verifies the echo. */
+static int run_ipc_sync(void)
+{
+    int ch = ipc_create_sync();
+    if (ch < 0)
+    {
+        printf("SCHEDTEST ipcsync create_rc=%d\n", ch);
+        return 1;
+    }
+    long child = sys_fork();
+    if (child == 0)
+    {
+        char buf[64];
+        long n = ipc_recv(ch, buf, sizeof(buf) - 1);
+        buf[n > 0 ? n : 0] = 0;
+        printf("SCHEDTEST ipcsync child got '%s' n=%ld\n", buf, n);
+        fflush(stdout);
+        sys_exit(n > 0 ? 0 : 1);
+    }
+    usleep(20000);
+    const char *msg = "rendezvous";
+    long sn = ipc_send(ch, msg, strlen(msg));
+    int status = 0;
+    sys_waitpid((int)child, &status);
+    printf("SCHEDTEST ipcsync send_n=%ld child_ok=%d\n", sn, status == 0);
+    fflush(stdout);
+    return (sn > 0 && status == 0) ? 0 : 1;
 }
 
 int main(int argc, char **argv)
@@ -200,6 +318,26 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "equal") == 0)
         return run_pair(AX_QOS_DEFAULT, "equal-a", AX_QOS_DEFAULT,
                         "equal-b");
+    if (strcmp(argv[1], "inv") == 0)
+    {
+        int wins = 0;
+        for (int round = 0; round < 3; round++)
+        {
+            unsigned long spin_ms = run_inv(0);
+            unsigned long futex_ms = run_inv(1);
+            printf("SCHEDTEST inv round=%d spin_ms=%lu futex_ms=%lu "
+                   "(donation wins if futex < spin)\n", round, spin_ms,
+                   futex_ms);
+            fflush(stdout);
+            if (futex_ms < spin_ms)
+                wins++;
+        }
+        printf("SCHEDTEST inv donation_wins=%d/3\n", wins);
+        fflush(stdout);
+        return wins >= 2 ? 0 : 1;
+    }
+    if (strcmp(argv[1], "ipcsync") == 0)
+        return run_ipc_sync();
     if (strcmp(argv[1], "limits") == 0)
     {
         int rc_i = sys_setqos(AX_QOS_INTERACTIVE);

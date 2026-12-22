@@ -163,6 +163,7 @@ void sys_reboot(void);
 void sys_poweroff(void);
 
 int ipc_create(void);
+int ipc_create_sync(void);
 long ipc_send(int chan, const void *buf, size_t len);
 long ipc_recv(int chan, void *buf, size_t max);
 
@@ -284,6 +285,11 @@ int sys_setmemlimit(unsigned long limit_kib);
 #define AX_QOS_UTILITY     2
 #define AX_QOS_BACKGROUND  3
 int sys_setqos(int qos);
+/* Owner-aware lock over a shared 4-byte word (pid owner, 0 = free).
+ * The fast path is userspace CAS; these block/donate in the kernel. */
+#define FUTEX_LOCK   0
+#define FUTEX_UNLOCK 1
+int sys_futex(int op, volatile int *uaddr);
 int sys_set_deadline(unsigned long runtime_us, unsigned long deadline_us,
                      unsigned long period_us);
 int sys_set_foreground(int pid);

@@ -185,6 +185,13 @@ int ipc_create(void)
 {
     return (int)ax_syscall6(SYS_IPC_CREATE, 0, 0, 0, 0, 0, 0);
 }
+
+/* Synchronous (rendezvous) channel: the sender blocks until the
+ * receiver consumes the message and donates its scheduling context. */
+int ipc_create_sync(void)
+{
+    return (int)ax_syscall6(SYS_IPC_CREATE, 0x1 /* IPC_SYNC */, 0, 0, 0, 0, 0);
+}
 long ipc_send(int chan, const void *buf, size_t len)
 {
     return ax_syscall6(SYS_IPC_SEND, (long)chan, (long)buf, (long)len, 0, 0, 0);
@@ -346,6 +353,11 @@ int sys_setmemlimit(unsigned long limit_kib)
 int sys_setqos(int qos)
 {
     return (int)ax_syscall6(SYS_SETQOS, (long)qos, 0, 0, 0, 0, 0);
+}
+
+int sys_futex(int op, volatile int *uaddr)
+{
+    return (int)ax_syscall6(SYS_FUTEX, (long)op, (long)uaddr, 0, 0, 0, 0);
 }
 
 int sys_set_deadline(unsigned long runtime_us, unsigned long deadline_us,
