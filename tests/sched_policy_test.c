@@ -313,6 +313,31 @@ static void inv_check(int n)
     }
 }
 
+static void test_yield_penalty(void)
+{
+    /* A frequent yielder below the average is lifted to V and stays in
+       the tree; the request renews. Above-average yields are untouched. */
+    memset(&st, 0, sizeof(st));
+    fair_state_init(&st);
+    sim_init_thread(0, 1, QOS_DEFAULT, 10);
+    sim_init_thread(1, 2, QOS_DEFAULT, 10);
+    sim_insert(0);
+    sim_insert(1);
+    th[0].ent.vruntime = 10;
+    th[1].ent.vruntime = 100;
+    fair_ent_touch(&th[0].ent);
+    fair_ent_touch(&th[1].ent);
+    struct fair_group_ent *g = sim_gent(0);
+    uint64_t before = g->threads.root->vsum;
+    (void)before;
+    fair_ent_yield_penalty(&g->threads, &th[0].ent);
+    CHECK(th[0].ent.in_tree);
+    CHECK(th[0].ent.vruntime >= 55);
+    fair_ent_yield_penalty(&g->threads, &th[1].ent);
+    CHECK_EQ(th[1].ent.vruntime, 100);
+    printf("  yield penalty ok\n");
+}
+
 static void test_charge_renewal(void)
 {
     /* Kernel-like: one thread/group/bucket, charge exact slices so all
@@ -506,6 +531,7 @@ int main(void)
     test_many_threads();
     test_slice_inheritance();
     test_dl_tree_order();
+    test_yield_penalty();
     test_charge_renewal();
     test_oracle_fuzz();
     test_lag_place();
