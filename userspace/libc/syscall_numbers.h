@@ -164,8 +164,9 @@
 #define SYS_SET_DEADLINE  107 /* set_deadline(runtime_us, deadline_us, period_us): 0=clear */
 #define SYS_SET_FOREGROUND 108 /* set_foreground(pid): window-server focus hint */
 #define SYS_FUTEX         109 /* futex(op, uaddr): owner-aware lock (§8)  */
+#define SYS_SETQOS_MAX    110 /* setqos_max(pid, qos): raise a ceiling (§7.3) */
 
-#define __SYS_LAST       110   /* one past the highest number */
+#define __SYS_LAST       111   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

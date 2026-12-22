@@ -233,6 +233,81 @@ static unsigned long run_inv(int use_futex)
     return v / 1000; /* ms */
 }
 
+static int cmp_ul(const void *a, const void *b)
+{
+    unsigned long x = *(const unsigned long *)a;
+    unsigned long y = *(const unsigned long *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+/* Wakeup-to-run latency (§12 measure): sleep 1 ms repeatedly and record
+ * the overshoot, for this Interactive thread while other CPUs run work.
+ * Reports p50/p99/p99.9 in microseconds. */
+static int run_latency(void)
+{
+    sys_setqos_max((int)sys_getpid(), AX_QOS_INTERACTIVE);
+    int rc = sys_setqos(AX_QOS_INTERACTIVE);
+    printf("SCHEDTEST latency setqos_rc=%d\n", rc);
+    fflush(stdout);
+    for (int i = 0; i < 2; i++)
+    {
+        long hog = sys_fork();
+        if (hog == 0)
+        {
+            for (;;)
+                ;
+        }
+    }
+    enum { N = 200 };
+    static unsigned long lat[N];
+    for (int i = 0; i < N; i++)
+    {
+        uint64_t t0 = now_us();
+        usleep(1000);
+        uint64_t t1 = now_us();
+        lat[i] = (t1 > t0 + 1000) ? (t1 - t0 - 1000) : 0;
+    }
+    qsort(lat, N, sizeof(lat[0]), cmp_ul);
+    unsigned long p50 = lat[N / 2];
+    unsigned long p99 = lat[N * 99 / 100];
+    unsigned long p999 = lat[N * 999 / 1000];
+    printf("SCHEDTEST latency p50=%luus p99=%luus p99.9=%luus (target p99 "
+           "< 2000us)\n", p50, p99, p999);
+    fflush(stdout);
+    return p99 < 2000 ? 0 : 1;
+}
+
+/* Foreground weighting (§7.2): two same-bucket spinners, one focused.
+ * The focused group's weight doubles inside the bucket, so it should get
+ * roughly twice the CPU. Each child writes its spin count at exit. */
+static int run_fg(void)
+{
+    long a = sys_fork();
+    if (a == 0)
+    {
+        unsigned long n = spin_until(now_us() + 2000000ULL, "fg-a");
+        write_count("sched_fg_a.txt", n);
+        sys_exit(0);
+    }
+    long b = sys_fork();
+    if (b == 0)
+    {
+        unsigned long n = spin_until(now_us() + 2000000ULL, "fg-b");
+        write_count("sched_fg_b.txt", n);
+        sys_exit(0);
+    }
+    sys_set_foreground((int)a);
+    wait_child(a);
+    wait_child(b);
+    sys_set_foreground(0);
+    unsigned long ca = read_count("sched_fg_a.txt");
+    unsigned long cb = read_count("sched_fg_b.txt");
+    unsigned long pct = (ca + cb) ? ca * 100 / (ca + cb) : 0;
+    printf("SCHEDTEST fg focused_pct=%lu (expect ~67)\n", pct);
+    fflush(stdout);
+    return (pct >= 57 && pct <= 77) ? 0 : 1;
+}
+
 /* Sync IPC smoke (§8): the child receives on a synchronous channel,
  * the parent sends (blocking until consumed) and verifies the echo. */
 static int run_ipc_sync(void)
@@ -338,6 +413,10 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[1], "ipcsync") == 0)
         return run_ipc_sync();
+    if (strcmp(argv[1], "latency") == 0)
+        return run_latency();
+    if (strcmp(argv[1], "fg") == 0)
+        return run_fg();
     if (strcmp(argv[1], "limits") == 0)
     {
         int rc_i = sys_setqos(AX_QOS_INTERACTIVE);

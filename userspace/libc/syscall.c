@@ -360,6 +360,11 @@ int sys_futex(int op, volatile int *uaddr)
     return (int)ax_syscall6(SYS_FUTEX, (long)op, (long)uaddr, 0, 0, 0, 0);
 }
 
+int sys_setqos_max(int pid, int qos)
+{
+    return (int)ax_syscall6(SYS_SETQOS_MAX, (long)pid, (long)qos, 0, 0, 0, 0);
+}
+
 int sys_set_deadline(unsigned long runtime_us, unsigned long deadline_us,
                      unsigned long period_us)
 {

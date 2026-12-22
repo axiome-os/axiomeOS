@@ -360,7 +360,10 @@ static void surface_free(struct surface *s)
     s->dead = 1;
     g_full_render = 1; /* underlying pixels must be repainted */
     if (g_focus_idx >= 0 && &g_surfaces[g_focus_idx] == s)
+    {
         g_focus_idx = -1;
+        sys_set_foreground(0); /* no focused application (§7.2) */
+    }
     if (g_drag_idx >= 0 && &g_surfaces[g_drag_idx] == s)
         g_drag_idx = -1;
     if (g_resize_idx >= 0 && &g_surfaces[g_resize_idx] == s)
@@ -400,6 +403,11 @@ static void surface_focus(int idx)
        window stole clicks from the one drawn over it). */
     g_surfaces[idx].z = g_next_z++;
     g_full_render = 1;
+    /* Tell the kernel which application is focused (§7.2): its group
+       gets doubled weight within its QoS bucket. Best-effort: -EPERM
+       when this server has no CAP_SYS_ADMIN. */
+    if (g_surfaces[idx].pid > 0)
+        sys_set_foreground((int)g_surfaces[idx].pid);
 }
 
 static void send_pointer_event(struct surface *target, uint16_t opcode,

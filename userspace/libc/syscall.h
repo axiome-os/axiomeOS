@@ -290,6 +290,7 @@ int sys_setqos(int qos);
 #define FUTEX_LOCK   0
 #define FUTEX_UNLOCK 1
 int sys_futex(int op, volatile int *uaddr);
+int sys_setqos_max(int pid, int qos);
 int sys_set_deadline(unsigned long runtime_us, unsigned long deadline_us,
                      unsigned long period_us);
 int sys_set_foreground(int pid);
