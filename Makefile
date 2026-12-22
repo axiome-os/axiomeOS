@@ -579,7 +579,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/kallsyms_test \
 	$(BUILD_DIR)/tests/oom_policy_test \
 	$(BUILD_DIR)/tests/lockdep_graph_test \
-	$(BUILD_DIR)/tests/sched_policy_test
+	$(BUILD_DIR)/tests/sched_policy_test \
+	$(BUILD_DIR)/tests/tsc_timer_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -936,3 +937,7 @@ $(BUILD_DIR)/tests/lockdep_graph_test: tests/lockdep_graph_test.c kernel/lockdep
 $(BUILD_DIR)/tests/sched_policy_test: tests/sched_policy_test.c kernel/sched_policy.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -I tests -o $@ $<
+
+$(BUILD_DIR)/tests/tsc_timer_test: tests/tsc_timer_test.c kernel/tsc_timer.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I tests -o $@ $<
