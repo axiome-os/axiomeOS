@@ -22,7 +22,8 @@ typedef struct {
 } fatimg_t;
 
 int fatimg_open(const char *path, fatimg_t *fi);
-void fatimg_close(fatimg_t *fi);
+/* Flush the FAT copy back to the image. Returns 0 or -1. */
+int fatimg_close(fatimg_t *fi);
 
 /* --- Directory access on the image. dir_clus is the first
  * cluster of the directory (the root uses fi->root_clus). --- */

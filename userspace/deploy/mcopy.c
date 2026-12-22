@@ -340,6 +340,9 @@ int main(int argc, char **argv)
     }
     if (rc == 0)
         printf("mcopy: copy done\n");
-    fatimg_close(&fi);
+    if (fatimg_close(&fi) != 0) {
+        printf("mcopy: writing the FAT back failed\n");
+        rc = 1;
+    }
     return rc;
 }

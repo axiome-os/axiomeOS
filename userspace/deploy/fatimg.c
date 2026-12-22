@@ -148,25 +148,31 @@ int fatimg_open(const char *path, fatimg_t *fi)
     return 0;
 }
 
-void fatimg_close(fatimg_t *fi)
+int fatimg_close(fatimg_t *fi)
 {
     if (!fi)
-        return;
+        return -1;
+    int rc = 0;
     if (fi->fd >= 0) {
         /* Persist the FAT copy back to the image (FAT1 and,
-         * when present, FAT2). */
+         * when present, FAT2). A failed write-back leaves the
+         * image's allocation marks stale, which lets the next
+         * tool hand out clusters that are already in use and
+         * overwrite live data - report it so callers fail loudly. */
         if (fi->fat) {
-            write_at(fi, fi->fat_start_lba, fi->fat,
-                     fi->fat_entries * 4);
-            if (fi->num_fats >= 2)
-                write_at(fi, fi->fat_start_lba +
-                         (uint64_t)fi->fatsz32, fi->fat,
-                         fi->fat_entries * 4);
+            if (write_at(fi, fi->fat_start_lba, fi->fat,
+                         fi->fat_entries * 4) != 0)
+                rc = -1;
+            if (fi->num_fats >= 2 &&
+                write_at(fi, fi->fat_start_lba + (uint64_t)fi->fatsz32,
+                         fi->fat, fi->fat_entries * 4) != 0)
+                rc = -1;
         }
         close(fi->fd);
     }
     free(fi->fat);
     fi->fd = -1;
+    return rc;
 }
 
 /* Read the 32-byte directory entry at index idx. */

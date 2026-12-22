@@ -104,6 +104,9 @@ int main(int argc, char **argv)
         return 1;
     }
     printf("mmd: directory ready, cluster %u\n", (unsigned)clus);
-    fatimg_close(&fi);
+    if (fatimg_close(&fi) != 0) {
+        printf("mmd: writing the FAT back failed\n");
+        return 1;
+    }
     return 0;
 }
