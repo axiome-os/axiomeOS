@@ -159,7 +159,12 @@
 #define SYS_SHM_STAT      104 /* shm_stat(id, pages*, owner_pid*): segment info */
 #define SYS_SHM_DETACH    105 /* shm_detach(id): unmap + drop attach ref */
 
-#define __SYS_LAST       106   /* one past the highest number */
+/* ---- hybrid scheduler (synthesis_scheduler.md) ---- */
+#define SYS_SETQOS        106 /* setqos(qos): calling thread's QoS class */
+#define SYS_SET_DEADLINE  107 /* set_deadline(runtime_us, deadline_us, period_us): 0=clear */
+#define SYS_SET_FOREGROUND 108 /* set_foreground(pid): window-server focus hint */
+
+#define __SYS_LAST       109   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

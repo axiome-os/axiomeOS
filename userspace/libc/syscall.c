@@ -343,6 +343,23 @@ int sys_setmemlimit(unsigned long limit_kib)
     return (int)ax_syscall6(SYS_SETMEMLIMIT, (long)limit_kib, 0, 0, 0, 0, 0);
 }
 
+int sys_setqos(int qos)
+{
+    return (int)ax_syscall6(SYS_SETQOS, (long)qos, 0, 0, 0, 0, 0);
+}
+
+int sys_set_deadline(unsigned long runtime_us, unsigned long deadline_us,
+                     unsigned long period_us)
+{
+    return (int)ax_syscall6(SYS_SET_DEADLINE, (long)runtime_us,
+                            (long)deadline_us, (long)period_us, 0, 0, 0);
+}
+
+int sys_set_foreground(int pid)
+{
+    return (int)ax_syscall6(SYS_SET_FOREGROUND, (long)pid, 0, 0, 0, 0, 0);
+}
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path)
 {

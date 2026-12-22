@@ -275,6 +275,19 @@ int sys_watchdog_ping(void);
 int sys_setquota(unsigned long quota_us, unsigned long period_us);
 int sys_setmemlimit(unsigned long limit_kib);
 
+/* Hybrid scheduler (synthesis_scheduler.md): QoS classes for the
+ * calling thread (values must match kernel enum qos), a deadline
+ * reservation in microseconds (privileged; runtime 0 clears), and
+ * the window-server foreground hint (privileged). */
+#define AX_QOS_INTERACTIVE 0
+#define AX_QOS_DEFAULT     1
+#define AX_QOS_UTILITY     2
+#define AX_QOS_BACKGROUND  3
+int sys_setqos(int qos);
+int sys_set_deadline(unsigned long runtime_us, unsigned long deadline_us,
+                     unsigned long period_us);
+int sys_set_foreground(int pid);
+
 /* ---- loadable kernel modules (.kxt) ---- */
 long kxtload(const char *path);
 long kxtunload(const char *name);

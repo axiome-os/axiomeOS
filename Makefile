@@ -131,7 +131,7 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
-	find uptime free which timeout journal truncate fault_test hog wdtest quotatest \
+	find uptime free which timeout journal truncate fault_test hog wdtest quotatest schedtest \
 	axpreinstall axinstall
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 # In-OS deploy tool ELFs (userspace/<tool>.elf).
@@ -578,7 +578,8 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/fault_classify_test \
 	$(BUILD_DIR)/tests/kallsyms_test \
 	$(BUILD_DIR)/tests/oom_policy_test \
-	$(BUILD_DIR)/tests/lockdep_graph_test
+	$(BUILD_DIR)/tests/lockdep_graph_test \
+	$(BUILD_DIR)/tests/sched_policy_test
 
 LIBC_TESTS := \
 	$(BUILD_DIR)/tests/libc_string_test \
@@ -931,3 +932,7 @@ $(BUILD_DIR)/tests/oom_policy_test: tests/oom_policy_test.c kernel/oom_policy.h
 $(BUILD_DIR)/tests/lockdep_graph_test: tests/lockdep_graph_test.c kernel/lockdep_graph.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -o $@ $<
+
+$(BUILD_DIR)/tests/sched_policy_test: tests/sched_policy_test.c kernel/sched_policy.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel -I tests -o $@ $<
