@@ -290,6 +290,35 @@ static int run_latency(void)
     return p99 < 2000 ? 0 : 1;
 }
 
+/* Compositor-like frame loop: every 2 ms do ~work then sleep to the next
+ * frame. Reports the achieved frame period distribution - the metric
+ * that tracks GUI smoothness. Runs on any kernel (no new syscalls). */
+static int run_frameloop(void)
+{
+    enum { N = 400 };
+    static unsigned long periods[N];
+    for (int i = 0; i < N; i++)
+    {
+        uint64_t t0 = now_us();
+        volatile unsigned long acc = 0;
+        for (unsigned long k = 0; k < 300000UL; k++)
+            acc += k * 2654435761UL;
+        s_sink += acc;
+        uint64_t t1 = now_us();
+        uint64_t target = t0 + 2000;
+        if (t1 < target)
+            usleep((unsigned)(target - t1));
+        uint64_t t2 = now_us();
+        periods[i] = (unsigned long)(t2 - t0);
+    }
+    qsort(periods, N, sizeof(periods[0]), cmp_ul);
+    printf("SCHEDTEST frameloop period_us p50=%lu p99=%lu max=%lu "
+           "(target 2000)\n", periods[N / 2], periods[N * 99 / 100],
+           periods[N - 1]);
+    fflush(stdout);
+    return 0;
+}
+
 /* Foreground weighting (§7.2): two same-bucket spinners, one focused.
  * The focused group's weight doubles inside the bucket, so it should get
  * roughly twice the CPU. Each child writes its spin count at exit. */
@@ -428,6 +457,8 @@ int main(int argc, char **argv)
         return run_ipc_sync();
     if (strcmp(argv[1], "latency") == 0)
         return run_latency();
+    if (strcmp(argv[1], "frameloop") == 0)
+        return run_frameloop();
     if (strcmp(argv[1], "fg") == 0)
         return run_fg();
     if (strcmp(argv[1], "limits") == 0)

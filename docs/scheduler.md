@@ -45,6 +45,20 @@ are granted in timer ticks at switch-in (`sched_run_quantum`).
   bucket share (~20%).
 - Boot/regression: `tests/serial_harness.py` (shell, FS, net).
 
+## Bring-up switches
+
+Kernel cmdline (axboot.cfg) toggles, all default on, for bisecting
+responsiveness reports on real hardware:
+
+| Option | Effect |
+| --- | --- |
+| `tscdeadline=0` | force the periodic APIC timer (no one-shot wake arming) |
+| `hybrid=0` | disable core-type placement (use every CPU equally) |
+| `schedfg=0` | disable foreground group weighting |
+
+The boot log prints the active policy (`Sched: policy tscdeadline=…
+hybrid=… fg=…`).
+
 ## Deliberate adaptations and limits
 
 - Donors stay BLOCKED (existing kernel wait machinery) instead of
