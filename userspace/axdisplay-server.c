@@ -344,8 +344,10 @@ static int g_hover_idx = -1; /* surface slot under cursor, for enter/leave */
 /* Stage-transition slide-out: the outgoing fullscreen surface is kept
    and slid off-screen over TRANS_STEPS rendered frames (frame-stepped,
    not wall-clock, so the animation takes the same number of frames at
-   any host speed) while the new scene composites beneath it. */
-#define TRANS_STEPS 12
+   any host speed) while the new scene composites beneath it. Each step
+   is a full-screen composite (~33 ms here), so the step count is the
+   hitch the user feels on OOBE -> login -> session switches. */
+#define TRANS_STEPS 6
 static int g_trans_idx = -1;
 static int g_trans_active = 0;
 static int g_trans_step = 0;
