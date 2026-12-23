@@ -6,6 +6,7 @@
  * axmui.h and exported from the module.
  */
 #include "axmui.h"
+#include <time.h>
 
 /* caps helpers (GUI asks hdr for gfx caps) */
 static inline uint64_t axmui_window_caps(axmui_window_t *win)
@@ -1775,7 +1776,15 @@ int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *prog){
             win->needs_render = 0;
             axmui_window_render(win);
         }
-        sys_yield();
+        /* axw_dispatch is non-blocking: with no events a bare yield makes
+           every axmui app a busy loop that competes with the compositor
+           for CPU (measured: axoobe ~42% of one CPU on a static OOBE
+           screen). Nap briefly instead; 2 ms bounds input latency and
+           leaves the CPU to the compositor. */
+        if(n == 0)
+            usleep(2000);
+        else
+            sys_yield();
     }
 
     /* Cleanup */
