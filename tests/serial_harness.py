@@ -16,9 +16,12 @@ import re
 import pty
 import select
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 PROMPT = "$ "
@@ -154,6 +157,38 @@ def main():
         [sys.executable, "-m", "http.server", "8080", "--bind", "127.0.0.1"],
         cwd=httpdir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    # Host SNTP responder for the NTP client test (guest talks to the
+    # 10.0.2.2 host alias on an unprivileged port).
+    ntp_stop = threading.Event()
+
+    def ntp_serve():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 12345))
+        s.settimeout(0.5)
+        while not ntp_stop.is_set():
+            try:
+                data, addr = s.recvfrom(512)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if len(data) < 48:
+                continue
+            t = time.time() + 2208988800
+            sec = int(t)
+            frac = int((t - sec) * (1 << 32))
+            stamp = struct.pack("!II", sec & 0xFFFFFFFF, frac & 0xFFFFFFFF)
+            resp = bytearray(48)
+            resp[0] = 0x24   # LI=0, VN=4, mode=4 (server)
+            resp[24:32] = data[40:48]   # originate = client transmit
+            resp[32:40] = stamp         # receive
+            resp[40:48] = stamp         # transmit
+            s.sendto(bytes(resp), addr)
+        s.close()
+
+    ntp_thread = threading.Thread(target=ntp_serve, daemon=True)
+    ntp_thread.start()
+
     try:
         booted = wait_for(term, "DHCP: eth0 configured", timeout=60)
         check("boot to shell (DHCP done)", booted)
@@ -168,6 +203,9 @@ def main():
         out = run_cmd(term, "httpget http://10.0.2.2:8080/", wait=15)
         check("httpget 200 + body",
               "200" in out and "axiome-http-ok" in out, out[-400:])
+        out = run_cmd(term, "ntpdate 10.0.2.2:12345", wait=10)
+        check("ntpdate offset",
+              "offset" in out and "no reply" not in out, out[-300:])
 
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")
@@ -338,6 +376,7 @@ def main():
     except Exception as e:  # noqa: BLE001
         check(f"harness exception: {e}", False)
     finally:
+        ntp_stop.set()
         if httpd:
             httpd.terminate()
             try:

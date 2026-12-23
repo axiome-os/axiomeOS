@@ -61,6 +61,7 @@ Binaries/driver_test       0755  0  0  f  bin:userspace/driver_test.elf
 Binaries/net_test           0755  0  0  f  bin:userspace/net_test.elf
 Binaries/netconfig          0755  0  0  f  bin:userspace/netconfig.elf
 Binaries/httpget            0755  0  0  f  bin:userspace/httpget.elf
+Binaries/ntpdate            0755  0  0  f  bin:userspace/ntpdate.elf
 Binaries/kill               0755  0  0  f  bin:userspace/kill.elf
 Binaries/fault_test         0755  0  0  f  bin:userspace/fault_test.elf
 Binaries/hog                0755  0  0  f  bin:userspace/hog.elf

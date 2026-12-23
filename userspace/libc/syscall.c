@@ -303,6 +303,13 @@ int dns_resolve(const char *name, uint32_t *ip_out)
     return (int)ax_syscall6(SYS_DNS_RESOLVE, (long)name, (long)ip_out, 0, 0, 0, 0);
 }
 
+int ntp_sync(uint32_t server, unsigned short port, unsigned int timeout_ms,
+             long long *offset_us)
+{
+    return (int)ax_syscall6(SYS_NTP_SYNC, (long)server, (long)port,
+                            (long)timeout_ms, (long)offset_us, 0, 0);
+}
+
 int ping(uint32_t dst_be32, uint32_t timeout_ms, uint32_t *rtt_us)
 {
     return (int)ax_syscall6(SYS_PING, (long)dst_be32, (long)timeout_ms,

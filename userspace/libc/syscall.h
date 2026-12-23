@@ -212,6 +212,10 @@ int sock_close(int fd);
 int dns_resolve(const char *name, uint32_t *ip_out);
 int ping(uint32_t dst_be32, uint32_t timeout_ms, uint32_t *rtt_us);
 
+/* Query an NTP server; offset_us = server time - local time. */
+int ntp_sync(uint32_t server, unsigned short port, unsigned int timeout_ms,
+             long long *offset_us);
+
 /* Must match kernel/sched.h struct proc_info exactly */
 struct proc_info {
     int pid;
