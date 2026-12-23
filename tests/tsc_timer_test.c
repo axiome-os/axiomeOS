@@ -73,6 +73,25 @@ int main(void)
     rearm = tsc_timer_tick(&t, 20000000 - 50);
     CHECK_EQ(rearm, 20000000 + per_tick);
 
+    /* Idle defer: push the periodic tick out to the balance cadence.
+       Nothing armed yet -> moves and reports the new deadline. */
+    t.per_tick = per_tick;
+    t.next_deadline = 1000000;
+    t.oneshot_deadline = 0;
+    uint64_t gap = 4000000;
+    CHECK(tsc_timer_idle_defer(&t, 2000000, gap, &out));
+    CHECK_EQ(out, 2000000 + gap);
+    CHECK_EQ(t.next_deadline, 2000000 + gap);
+    /* Already further out: no-op. */
+    CHECK(!tsc_timer_idle_defer(&t, 2000000, gap, &out));
+    /* A sleeper's early wake is never deferred past. */
+    t.next_deadline = 1000000;
+    t.oneshot_deadline = 1500000;
+    CHECK(!tsc_timer_idle_defer(&t, 2000000, gap, &out));
+    CHECK_EQ(t.oneshot_deadline, 1500000);
+    /* Periodic mode: no deadline path to defer. */
+    CHECK(!tsc_timer_idle_defer(&p, 2000000, gap, &out));
+
     if (g_failures)
     {
         printf("tsc_timer_test: %d/%d FAILED\n", g_failures, g_checks);

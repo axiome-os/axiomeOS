@@ -26,7 +26,7 @@ policy core in `kernel/sched_policy.h` (shared with the host test
 | §9.4 migration lag | `sched_migrate_to` detaches (saves lag) on the source and places on the target |
 | §10 core types | `cpu->capacity` from CPUID hybrid topology (leaf 7 bit 15 + leaf 0x1A core type; performance 1024, efficiency 704 starting tune), probed per AP at entry; utilization EMA, >80% moves up to performance cores, <60% projected fits efficiency cores; Background prefers efficiency; on battery (power-state API, AC by default) light work packs onto busy cores |
 | §11.2 pick loop | `rq_pick_locked`: deadline tree (EDF, budget-gated) then hierarchical fair pick with the donation resolve/set-aside walk |
-| §11.3 when it runs | Block/yield/exit, wakeup preemption, 1 ms tick for slice/budget expiry (skipped when only one thread is runnable) |
+| §11.3 when it runs | Block/yield/exit, wakeup preemption, 1 ms tick for slice/budget expiry (skipped when only one thread is runnable; an idle CPU defers its tick to the 4 ms balance cadence, `apic_timer_idle_defer`, so idle APs stop waking from HLT 1000×/s) |
 
 `vruntime` is charged in virtual nanoseconds (`delta * 1024 / weight`)
 at tick, switch-out and wakeup-preemption checks, stamped per thread
