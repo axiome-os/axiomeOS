@@ -229,6 +229,10 @@ struct axmui_window {
     int pool_used;
     /* raw storage for window */
     struct axgui_fb fb;
+    /* last committed frame + private paint buffer, for damage diffing
+       (lazy, w*h*4 each) */
+    uint32_t *shadow;
+    uint32_t *render_buf;
     /* window-level key handler for keys not consumed by the focused view;
        receives the keycode so apps can act on specific keys (Esc) only */
     axmui_key_callback_t on_key;

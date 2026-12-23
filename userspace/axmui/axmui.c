@@ -1458,12 +1458,75 @@ int axmui_window_attach_axw(axmui_window_t *win,
     return 0;
 }
 
+/* Publish a painted frame: diff against the last committed one and copy
+   only the changed rows into the shared buffer the compositor reads.
+   The toolkit repaints the whole window every time; painting that in
+   place in shared memory let the compositor catch half-cleared frames
+   (dark blocks over the text in OOBE/login), and damaging the whole
+   window made every keystroke a full-screen composite. */
+static void axmui_window_publish(axmui_window_t *win)
+{
+    typedef unsigned long long __attribute__((may_alias)) w64;
+    int w = (int)win->fb.w;
+    int h = (int)win->fb.h;
+    size_t row = (size_t)w;
+    uint32_t *cur = win->render_buf ? win->render_buf : win->fb.px;
+    if (!win->shadow)
+    {
+        win->shadow = (uint32_t *)malloc(row * (size_t)h * 4u);
+        if (!win->shadow)
+        {
+            axw_surface_damage(win->surf, 0, 0, (uint32_t)w, (uint32_t)h);
+            return;
+        }
+        memcpy(win->shadow, cur, row * (size_t)h * 4u);
+        if (cur != win->fb.px)
+            memcpy(win->fb.px, cur, row * (size_t)h * 4u);
+        axw_surface_damage(win->surf, 0, 0, (uint32_t)w, (uint32_t)h);
+        return;
+    }
+    int y0 = h, y1 = -1;
+    for (int y = 0; y < h; y++)
+    {
+        const uint32_t *cp = cur + (size_t)y * row;
+        const uint32_t *sp = win->shadow + (size_t)y * row;
+        int changed = 0;
+        int nw = w / 2;
+        for (int i = 0; i < nw && !changed; i++)
+            if (((const w64 *)cp)[i] != ((const w64 *)sp)[i])
+                changed = 1;
+        if (!changed && (w & 1) && cp[w - 1] != sp[w - 1])
+            changed = 1;
+        if (!changed)
+            continue;
+        memcpy(win->fb.px + (size_t)y * row, cp, (size_t)w * 4u);
+        memcpy(win->shadow + (size_t)y * row, cp, (size_t)w * 4u);
+        if (y < y0) y0 = y;
+        y1 = y;
+    }
+    if (y1 < 0)
+        return;
+    axw_surface_damage(win->surf, 0, (uint32_t)y0, (uint32_t)w,
+                       (uint32_t)(y1 - y0 + 1));
+}
+
 /* render + commit */
 void axmui_window_render(axmui_window_t *win){
     if(!win||!win->root) return;
-    axmui_window_paint(win);
-    /* commit surface to compositor */
-    axw_surface_damage(win->surf, 0, 0, win->fb.w, win->fb.h);
+    if(!win->render_buf)
+        win->render_buf = (uint32_t *)malloc((size_t)win->fb.w * win->fb.h * 4u);
+    if(win->render_buf)
+    {
+        uint32_t *shm = win->fb.px;
+        win->fb.px = win->render_buf;
+        axmui_window_paint(win);
+        win->fb.px = shm;
+    }
+    else
+    {
+        axmui_window_paint(win);
+    }
+    axmui_window_publish(win);
     axw_surface_commit(win->surf);
 }
 
@@ -1554,6 +1617,10 @@ static void axmui_window_resize(axmui_window_t *win, int w, int h)
     win->fb.size = (uint64_t)w * (uint64_t)h * 4u;
     win->fb.px = (uint32_t *)map;
     win->fb.handle = new_buf->id;
+    free(win->shadow);
+    win->shadow = 0;
+    free(win->render_buf);
+    win->render_buf = 0;
     win->root->w = w;
     win->root->h = h;
     /* Paint the new buffer BEFORE attaching it, then attach+commit:

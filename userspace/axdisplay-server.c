@@ -2204,7 +2204,6 @@ int main(int argc, char **argv)
     for (;;)
     {
         uint64_t frame_start_us = axgui_now_us();
-        /* TEMP latency probe: first occurrence of each stage this frame. */
         long now = (long)time(0);
         int state_changed = 0;
         int mouse_moved = 0;
