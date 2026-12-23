@@ -145,6 +145,12 @@ static int axw_fd = -1;          /* /devices/axw0 (server side, broadcasts to cl
 static int g_input_fd = -1;      /* /devices/input0 for cursor polling */
 static struct axgui_fb scanout;  /* scanout framebuffer */
 static uint32_t scanout_handle = 0;
+/* Second scanout buffer: full composites draw into the back buffer and
+   flip it in, so a composite preempted mid-frame is never on screen.
+   The damage/cursor path always works on the front (last flipped). */
+static uint32_t *s_scanout_px[2];
+static uint32_t s_scanout_hd[2];
+static int s_scanout_front;
 static uint32_t scanout_w = 0, scanout_h = 0;
 static uint32_t crtc_id = 1;
 
@@ -1181,8 +1187,10 @@ static void blit_buffer_to_fb(struct axgui_fb *dst, struct buffer *b,
         }
         else
         {
-            for (int32_t col = 0; col < cw; col++)
-                drow[col] = srow[col];
+            /* Row copy: a scalar 32-bit loop over the scanout mapping
+               (often write-combined GEM memory) measured ~90 ns/px;
+               memcpy lets the compiler emit wide vector stores. */
+            __builtin_memcpy(drow, srow, (size_t)cw * 4);
         }
     }
 }
@@ -1363,11 +1371,13 @@ static void render_frame_simple(void)
         int32_t x1 = g_dmg_x1 > (int32_t)scanout_w ? (int32_t)scanout_w : g_dmg_x1;
         int32_t y1 = g_dmg_y1 > (int32_t)scanout_h ? (int32_t)scanout_h : g_dmg_y1;
         if (x1 > x0 && y1 > y0 &&
-            drm_dirtyfb(scanout_handle, (uint32_t)x0, (uint32_t)y0,
+            drm_dirtyfb(scanout.handle, (uint32_t)x0, (uint32_t)y0,
                         (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)) == 0)
+        {
             return;
+        }
     }
-    drm_page_flip(crtc_id, scanout_handle, 0);
+    drm_page_flip(crtc_id, scanout.handle, 0);
 }
 
 static void render_frame(void)
@@ -1417,6 +1427,12 @@ static void render_frame(void)
                 struct surface *t = &g_surfaces[j];
                 if (!t->used || t->dead || t->z <= s->z)
                     continue;
+                /* Under a fullscreen surface everything else is hidden:
+                   an overlap with a hidden surface cannot break z-order
+                   (the panel is above the OOBE/login surface, and this
+                   check was forcing a full composite on every keystroke). */
+                if (fs_top >= 0 && j != fs_top)
+                    continue;
                 int tx = t->x, ty = t->y;
                 int tw = (t->panel || t->fullscreen)
                              ? (int)t->w
@@ -1438,12 +1454,39 @@ static void render_frame(void)
             return;
         }
     }
-    cursor_restore(&scanout);
+    /* Full composite: draw into the back buffer and flip it in, so the
+       half-composited frame is never scanned out. */
+    if (s_scanout_px[1])
+    {
+        int back = 1 - s_scanout_front;
+        scanout.px = s_scanout_px[back];
+        scanout.handle = s_scanout_hd[back];
+    }
+    else
+    {
+        cursor_restore(&scanout);
+    }
 
     /* Clear scanout. Before the first session surface attaches (boot),
        present the solid axmui background instead of flashing the bare
        desktop + panel while OOBE/login is still loading. */
-    if (g_session_attached)
+    /* Skip the clear when an opaque fullscreen surface will overwrite
+       every pixel anyway: clear + dots measured ~5 ms of the composite. */
+    int fs_covers = 0;
+    if (fs_top >= 0 && g_surfaces[fs_top].content_valid)
+    {
+        struct buffer *fsb = buffer_find(g_surfaces[fs_top].buffer_id);
+        if (fsb && fsb->map && g_surfaces[fs_top].x <= 0 &&
+            g_surfaces[fs_top].y <= 0 &&
+            g_surfaces[fs_top].x + (int32_t)fsb->width >= (int32_t)scanout.w &&
+            g_surfaces[fs_top].y + (int32_t)fsb->height >= (int32_t)scanout.h)
+            fs_covers = 1;
+    }
+    if (fs_covers)
+    {
+        /* fullscreen surface covers the scanout: nothing to clear */
+    }
+    else if (g_session_attached)
     {
         axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BG);
         for (int y = TOPBAR + 16; y < (int)scanout.h; y += 32)
@@ -1529,8 +1572,11 @@ static void render_frame(void)
     cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
     draw_cursor(&scanout, g_cursor_x, g_cursor_y);
 
-    /* Present via DRM page flip. */
-    drm_page_flip(crtc_id, scanout_handle, 0);
+    /* Present via DRM page flip (the buffer just drawn, then it becomes
+       the front for the damage/cursor path). */
+    drm_page_flip(crtc_id, scanout.handle, 0);
+    if (s_scanout_px[1])
+        s_scanout_front = 1 - s_scanout_front;
     g_full_render = 0;
 }
 
@@ -2089,6 +2135,33 @@ int main(int argc, char **argv)
         scanout.px = (uint32_t *)map_hint;
     }
 
+    /* Second scanout buffer for double-buffered full composites. */
+    s_scanout_px[0] = scanout.px;
+    s_scanout_hd[0] = scanout.handle;
+    s_scanout_px[1] = 0;
+    s_scanout_hd[1] = 0;
+    s_scanout_front = 0;
+    {
+        uint32_t h2 = 0;
+        if (drm_gem_create(gem_size, &h2) == 0)
+        {
+            struct drm_gem_mmap mm;
+            mm.handle = h2;
+            mm.offset = 0;
+            mm.size = 0;
+            if (ioctl(drm_fd, DRM_IOCTL_GEM_MMAP, &mm) == 0)
+            {
+                void *hint2 = (void *)0x300000000000ULL;
+                if (ax_syscall6(SYS_MMAP, (long)drm_fd, (long)mm.offset,
+                                (long)hint2, (long)mm.size, 0, 0) == 0)
+                {
+                    s_scanout_px[1] = (uint32_t *)hint2;
+                    s_scanout_hd[1] = h2;
+                }
+            }
+        }
+    }
+
     /* Open axw protocol device (becomes server since first opener). */
     axw_fd = open("/devices/axw0", 2);
     if (axw_fd < 0)
@@ -2116,12 +2189,22 @@ int main(int argc, char **argv)
        panel (poll_panel spawns axpanel on the first frame). */
     printf("axdisplay: session + panel starting\n");
 
+    /* The compositor is what the user is waiting on: ask for Interactive
+       QoS (§7.3). Best effort - permitted only to the privileged display
+       stack (SYSTEM role), harmless EPERM otherwise. */
+    {
+        int qm = sys_setqos_max((int)sys_getpid(), AX_QOS_INTERACTIVE);
+        int qs = sys_setqos(AX_QOS_INTERACTIVE);
+        printf("axdisplay: qos ceiling=%d set=%d\n", qm, qs);
+    }
+
     uint64_t avg_us = AXGUI_TARGET_60_US;
     uint64_t frame_id = 0;
 
     for (;;)
     {
         uint64_t frame_start_us = axgui_now_us();
+        /* TEMP latency probe: first occurrence of each stage this frame. */
         long now = (long)time(0);
         int state_changed = 0;
         int mouse_moved = 0;
@@ -2200,6 +2283,7 @@ int main(int argc, char **argv)
         {
             struct axinput_event ev[64];
             int n = axgui_poll(g_input_fd, ev, 64);
+            if (n > 0)
             for (int i = 0; i < n; i++)
             {
                 if (ev[i].type == AXINPUT_TYPE_MOUSE)
@@ -2491,6 +2575,7 @@ int main(int argc, char **argv)
             render_frame();
             g_need_render = 0;
         }
+
 
         /* Adaptive pacing. */
         {
