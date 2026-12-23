@@ -341,16 +341,22 @@ static struct surface *surface_alloc(uint32_t id, long pid)
 
 static int g_hover_idx = -1; /* surface slot under cursor, for enter/leave */
 
-/* Stage-transition slide-out: the outgoing fullscreen surface is kept
-   and slid off-screen over TRANS_STEPS rendered frames (frame-stepped,
-   not wall-clock, so the animation takes the same number of frames at
-   any host speed) while the new scene composites beneath it. Each step
-   is a full-screen composite (~33 ms here), so the step count is the
-   hitch the user feels on OOBE -> login -> session switches. */
+/* Stage-transition wipe: the retained outgoing fullscreen frame stays on
+   screen and the incoming scene is revealed right-to-left over
+   TRANS_STEPS frames (frame-stepped, not wall-clock, so the animation
+   takes the same number of frames at any host speed). Only the exposed
+   band is composited and presented per step. */
 #define TRANS_STEPS 6
 static int g_trans_idx = -1;
 static int g_trans_active = 0;
 static int g_trans_step = 0;
+/* Scene generation: bumped by anything that changes what the screen
+   should show. The wipe records it at start and falls back to a full
+   composite if the scene changed while earlier bands were drawn. */
+static uint32_t g_scene_gen = 1;
+static uint32_t g_trans_gen = 1;
+static int g_trans_scene_dirty = 0;
+static int g_trans_fs = -1;
 static void trans_start(int idx)
 {
     if (idx < 0 || idx >= MAX_SURFACES || !g_surfaces[idx].used)
@@ -359,6 +365,9 @@ static void trans_start(int idx)
     g_trans_idx = idx;
     g_trans_active = 1;
     g_trans_step = 0;
+    g_trans_gen = g_scene_gen;
+    g_trans_scene_dirty = 0;
+    g_trans_fs = -1;
 }
 
 static void surface_free(struct surface *s)
@@ -366,6 +375,7 @@ static void surface_free(struct surface *s)
     if (!s) return;
     s->used = 0;
     s->dead = 1;
+    g_scene_gen++;
     g_full_render = 1; /* underlying pixels must be repainted */
     if (g_focus_idx >= 0 && &g_surfaces[g_focus_idx] == s)
     {
@@ -410,6 +420,7 @@ static void surface_focus(int idx)
        hit-testing (previously slot index was both, so the rearmost
        window stole clicks from the one drawn over it). */
     g_surfaces[idx].z = g_next_z++;
+    g_scene_gen++;
     g_full_render = 1;
     /* Tell the kernel which application is focused (§7.2): its group
        gets doubled weight within its QoS bucket. Best-effort: -EPERM
@@ -709,6 +720,7 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     struct surface *s = surface_find(surface_id);
     int created = 0;
     int first_attach;
+    g_scene_gen++;
     if (!s)
     {
         /* Create the surface now that a buffer is being attached. */
@@ -994,6 +1006,7 @@ static void handle_set_fullscreen(uint32_t sender_id, const uint32_t *args,
     }
     on = args[1] != 0;
     s->fullscreen = on;
+    g_scene_gen++;
     if (on)
     {
         s->x = 0;
@@ -1017,6 +1030,7 @@ static void handle_set_panel(uint32_t sender_id)
     if (!s)
         return;
     s->panel = 1;
+    g_scene_gen++;
     s->x = 0;
     s->y = 0;
     s->z = g_next_z++;
@@ -1169,9 +1183,25 @@ static void blit_buffer_to_fb(struct axgui_fb *dst, struct buffer *b,
 {
     if (!b || !b->map || cw <= 0 || ch <= 0)
         return;
+    if (dst->clip_on)
+    {
+        int32_t x0 = dx < dst->clip_x0 ? dst->clip_x0 : dx;
+        int32_t y0 = dy < dst->clip_y0 ? dst->clip_y0 : dy;
+        int32_t x1 = dx + cw > dst->clip_x1 ? dst->clip_x1 : dx + cw;
+        int32_t y1 = dy + ch > dst->clip_y1 ? dst->clip_y1 : dy + ch;
+        if (x0 >= x1 || y0 >= y1)
+            return;
+        sx += x0 - dx;
+        sy += y0 - dy;
+        dx = x0;
+        dy = y0;
+        cw = x1 - x0;
+        ch = y1 - y0;
+    }
     for (int32_t row = 0; row < ch; row++)
     {
-        uint32_t *srow = (uint32_t *)(b->map + (size_t)(sy + row) * b->pitch);
+        uint32_t *srow = (uint32_t *)(b->map + (size_t)(sy + row) * b->pitch
+                                     + (size_t)sx * 4);
         uint32_t *drow = &dst->px[(size_t)(dy + row) * (dst->pitch / 4) + (size_t)dx];
         if (skip_black)
         {
@@ -1416,10 +1446,211 @@ static void render_frame_simple(void)
     drm_page_flip(crtc_id, scanout.handle, 0);
 }
 
+/* Does the top fullscreen surface cover the whole scanout? */
+static int fullscreen_covers(int fs_top)
+{
+    if (fs_top < 0 || !g_surfaces[fs_top].content_valid)
+        return 0;
+    struct buffer *fsb = buffer_find(g_surfaces[fs_top].buffer_id);
+    return fsb && fsb->map && g_surfaces[fs_top].x <= 0 &&
+           g_surfaces[fs_top].y <= 0 &&
+           g_surfaces[fs_top].x + (int32_t)fsb->width >= (int32_t)scanout.w &&
+           g_surfaces[fs_top].y + (int32_t)fsb->height >= (int32_t)scanout.h;
+}
+
+/* Desktop background (or the boot bar). Shared by the full composite
+   and the transition wipe bands; respects the paint clip. Before the
+   first session surface attaches (boot), present the solid axmui
+   background instead of flashing the bare desktop + panel while
+   OOBE/login is still loading. */
+static void paint_scene_background(int fs_top)
+{
+    /* An opaque fullscreen surface overwrites every pixel: the clear +
+       dots measured ~5 ms of the composite. */
+    if (fullscreen_covers(fs_top))
+        return;
+    if (g_session_attached)
+    {
+        axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BG);
+        for (int y = TOPBAR + 16; y < (int)scanout.h; y += 32)
+            for (int x = 16; x < (int)scanout.w; x += 32)
+                axgui_px(&scanout, x, y, D_BG2);
+    }
+    else
+    {
+        axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BAR);
+    }
+}
+
+/* Composite the surface stack back-to-front by z (selection pass;
+   MAX_SURFACES is small). A fullscreen surface owns the screen:
+   composite only it (topbar and other windows hidden). Respects the
+   paint clip. */
+static void composite_scene(int fs_top)
+{
+    if (fs_top >= 0)
+    {
+        composite_surface(&scanout, &g_surfaces[fs_top]);
+        /* Hidden surfaces were not composited; clear their frame_dirty
+           so they cannot force full composites on every later render
+           (see the need_full skip in render_frame). Losing fullscreen
+           forces a full composite via surface_free's g_full_render. */
+        for (int i = 0; i < MAX_SURFACES; i++)
+            g_surfaces[i].frame_dirty = 0;
+    }
+    else
+    {
+        uint32_t last_z = 0;
+        for (int plotted = 0; plotted < MAX_SURFACES; plotted++)
+        {
+            int best = -1;
+            uint32_t best_z = 0;
+            for (int i = 0; i < MAX_SURFACES; i++)
+            {
+                struct surface *s = &g_surfaces[i];
+                if (!s->used || s->dead || s->z <= last_z || s->trans_out)
+                    continue;
+                /* Panel stays hidden until the first session screen is
+                   up (boot: solid background, no topbar flash). */
+                if (!g_session_attached && s->panel)
+                    continue;
+                if (best < 0 || s->z < best_z)
+                {
+                    best = i;
+                    best_z = s->z;
+                }
+            }
+            if (best < 0)
+                break;
+            composite_surface(&scanout, &g_surfaces[best]);
+            last_z = best_z;
+        }
+    }
+}
+
+/* Stage transition: wipe the retained outgoing fullscreen frame away
+   right-to-left, one band per frame. Only the exposed band is
+   composited and presented, so a step costs a band blit instead of a
+   full-screen composite (measured 30 ms + flip each before). */
+static void trans_render(void)
+{
+    int W = (int)scanout.w, H = (int)scanout.h;
+    struct surface *old = 0;
+    if (g_trans_idx >= 0 && g_surfaces[g_trans_idx].used)
+        old = &g_surfaces[g_trans_idx];
+    int fs_top = fullscreen_top();
+    int sw = old ? (int)old->w : W;
+    if (sw <= 0 || sw > W)
+        sw = W;
+    /* Don't wipe before the incoming fullscreen scene has pixels: the
+       retained frame stays up instead of a bar-colored band flash.
+       OOBE -> login always has an incoming fullscreen surface; the
+       login -> desktop wipe has none and can start immediately. */
+    int ready = 1;
+    if (g_sess_kind == SESS_LOGIN)
+    {
+        if (fs_top < 0 || !g_surfaces[fs_top].content_valid)
+            ready = 0;
+        else
+        {
+            /* The login surface attaches before the CONFIGURE reply
+               resizes it to the scanout: wiping then paints its
+               small-window background in the first band. Wait until
+               the buffer covers the screen. */
+            struct buffer *fsb = buffer_find(g_surfaces[fs_top].buffer_id);
+            if (!fsb || fsb->width < scanout.w || fsb->height < scanout.h)
+                ready = 0;
+        }
+    }
+    if (!ready)
+    {
+        /* Keep the cursor responsive while we wait. */
+        int wcx = g_cursor_save_x, wcy = g_cursor_save_y;
+        int whad = g_cursor_save_ok;
+        cursor_restore(&scanout);
+        cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
+        draw_cursor(&scanout, g_cursor_x, g_cursor_y);
+        if (whad)
+            present_rect(wcx, wcy, CURS_W, CURS_H);
+        present_rect(g_cursor_x, g_cursor_y, CURS_W, CURS_H);
+        return;
+    }
+    /* While a fullscreen surface owns the screen, only its identity
+       matters: bands read its buffer live, so content updates are fine.
+       Without one, any structural change can invalidate drawn bands. */
+    if (fs_top >= 0)
+    {
+        if (g_trans_fs < 0)
+            g_trans_fs = fs_top;
+        else if (fs_top != g_trans_fs)
+            g_trans_scene_dirty = 1;
+        g_trans_fs = fs_top;
+    }
+    else if (g_scene_gen != g_trans_gen)
+    {
+        g_trans_scene_dirty = 1;
+    }
+
+    int k = g_trans_step + 1;
+    if (k > TRANS_STEPS)
+        k = TRANS_STEPS;
+    int x0 = W - sw * k / TRANS_STEPS;
+    int x1 = W - sw * (k - 1) / TRANS_STEPS;
+    if (x0 < 0) x0 = 0;
+    if (x1 > W) x1 = W;
+    if (x1 <= x0)
+        return;
+
+    int old_cx = g_cursor_save_x, old_cy = g_cursor_save_y;
+    int had_cursor = g_cursor_save_ok;
+    cursor_restore(&scanout);
+    scanout.clip_on = 1;
+    scanout.clip_x0 = x0;
+    scanout.clip_y0 = 0;
+    scanout.clip_x1 = x1;
+    scanout.clip_y1 = H;
+    paint_scene_background(fs_top);
+    composite_scene(fs_top);
+    scanout.clip_on = 0;
+    cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
+    draw_cursor(&scanout, g_cursor_x, g_cursor_y);
+
+    present_rect(x0, 0, x1 - x0, H);
+    if (had_cursor)
+        present_rect(old_cx, old_cy, CURS_W, CURS_H);
+    present_rect(g_cursor_x, g_cursor_y, CURS_W, CURS_H);
+    g_trans_step = k;
+
+    if (g_trans_step >= TRANS_STEPS)
+    {
+        printf("axdisplay: stage transition done\n");
+        /* The wipe has covered the whole screen: the old surface can go
+           without another full composite, unless something changed
+           while earlier bands were drawn (or the wipe was narrower
+           than the screen). */
+        int need_full = g_trans_scene_dirty || sw < W;
+        struct buffer *b = old ? buffer_find(old->buffer_id) : 0;
+        if (old)
+            surface_free(old);
+        if (b)
+            buffer_free(b);
+        g_trans_active = 0;
+        g_trans_idx = -1;
+        g_trans_scene_dirty = 0;
+        g_full_render = need_full;
+        g_need_render = 1;
+    }
+}
+
 static void render_frame(void)
 {
     int fs_top = fullscreen_top();
-    if (!g_full_render && !g_trans_active)
+    if (g_trans_active)
+    {
+        trans_render();
+        return;
+    }
+    if (!g_full_render)
     {
         /* Fullscreen surfaces take the simple path too (damage blits
            at their origin, others skipped): forcing full composite +
@@ -1503,106 +1734,9 @@ static void render_frame(void)
         cursor_restore(&scanout);
     }
 
-    /* Clear scanout. Before the first session surface attaches (boot),
-       present the solid axmui background instead of flashing the bare
-       desktop + panel while OOBE/login is still loading. */
-    /* Skip the clear when an opaque fullscreen surface will overwrite
-       every pixel anyway: clear + dots measured ~5 ms of the composite. */
-    int fs_covers = 0;
-    if (fs_top >= 0 && g_surfaces[fs_top].content_valid)
-    {
-        struct buffer *fsb = buffer_find(g_surfaces[fs_top].buffer_id);
-        if (fsb && fsb->map && g_surfaces[fs_top].x <= 0 &&
-            g_surfaces[fs_top].y <= 0 &&
-            g_surfaces[fs_top].x + (int32_t)fsb->width >= (int32_t)scanout.w &&
-            g_surfaces[fs_top].y + (int32_t)fsb->height >= (int32_t)scanout.h)
-            fs_covers = 1;
-    }
-    if (fs_covers)
-    {
-        /* fullscreen surface covers the scanout: nothing to clear */
-    }
-    else if (g_session_attached)
-    {
-        axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BG);
-        for (int y = TOPBAR + 16; y < (int)scanout.h; y += 32)
-            for (int x = 16; x < (int)scanout.w; x += 32)
-                axgui_px(&scanout, x, y, D_BG2);
-    }
-    else
-    {
-        axgui_fill(&scanout, 0, 0, (int)scanout.w, (int)scanout.h, D_BAR);
-    }
-
-    /* Composite surfaces back-to-front by z (selection pass;
-       MAX_SURFACES is small). A fullscreen surface owns the screen:
-       composite only it (topbar and other windows hidden). */
-    if (fs_top >= 0)
-    {
-        composite_surface(&scanout, &g_surfaces[fs_top]);
-        /* Hidden surfaces were not composited; clear their frame_dirty
-           so they cannot force full composites on every later render
-           (see the need_full skip above). Losing fullscreen forces a
-           full composite via surface_free's g_full_render. */
-        for (int i = 0; i < MAX_SURFACES; i++)
-            g_surfaces[i].frame_dirty = 0;
-    }
-    else
-    {
-        uint32_t last_z = 0;
-        for (int plotted = 0; plotted < MAX_SURFACES; plotted++)
-        {
-            int best = -1;
-            uint32_t best_z = 0;
-            for (int i = 0; i < MAX_SURFACES; i++)
-            {
-                struct surface *s = &g_surfaces[i];
-                if (!s->used || s->dead || s->z <= last_z || s->trans_out)
-                    continue;
-                /* Panel stays hidden until the first session screen is
-                   up (boot: solid background, no topbar flash). */
-                if (!g_session_attached && s->panel)
-                    continue;
-                if (best < 0 || s->z < best_z)
-                {
-                    best = i;
-                    best_z = s->z;
-                }
-            }
-            if (best < 0)
-                break;
-            composite_surface(&scanout, &g_surfaces[best]);
-            last_z = best_z;
-        }
-    }
-
-    /* Stage transition: slide the outgoing fullscreen frame out to the
-       left over the freshly composited new scene. */
-    if (g_trans_active && g_trans_idx >= 0 && g_surfaces[g_trans_idx].used)
-    {
-        struct surface *old = &g_surfaces[g_trans_idx];
-        struct buffer *b = buffer_find(old->buffer_id);
-        g_trans_step++;
-        if (g_trans_step >= TRANS_STEPS)
-        {
-            printf("axdisplay: stage transition done\n");
-            surface_free(old);
-            if (b)
-                buffer_free(b);
-            g_trans_active = 0;
-            g_trans_idx = -1;
-        }
-        else if (b && b->map)
-        {
-            int src_x = (int)b->width * g_trans_step / TRANS_STEPS;
-            int cw = (int)b->width - src_x;
-            int ch = (int)b->height;
-            if (cw > (int)scanout.w) cw = (int)scanout.w;
-            if (ch > (int)scanout.h) ch = (int)scanout.h;
-            if (cw > 0 && ch > 0)
-                blit_buffer_to_fb(&scanout, b, 0, 0, src_x, 0, cw, ch, 0);
-        }
-    }
+    /* Clear + composite the scene (shared with the transition bands). */
+    paint_scene_background(fs_top);
+    composite_scene(fs_top);
 
     /* Draw cursor. */
     cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
@@ -1899,10 +2033,17 @@ static void poll_session(void)
             g_spawn_pending = 0;
             if (kind == SESS_OOBE)
             {
-                /* Keep the setup frame on screen and spawn login right
-                   away (next poll iteration): no desktop flash between
-                   the two fullscreen stages. */
+                /* Keep the setup frame on screen and start wiping it out
+                   right away: the transition path owns rendering from
+                   here, so the incoming login surface cannot force a
+                   full composite that blanks the retained frame first.
+                   The wipe waits for the login content internally. */
                 sess_retain_stale(old_pid);
+                if (g_sess_stale_idx >= 0)
+                {
+                    trans_start(g_sess_stale_idx);
+                    g_sess_stale_idx = -1;
+                }
                 g_sess_kind = SESS_LOGIN;
                 g_sess_retry_at = now;
             }
