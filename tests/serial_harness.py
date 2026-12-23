@@ -145,6 +145,15 @@ def main():
         results.append((name, bool(cond)))
         print(f"{'PASS' if cond else 'FAIL'}: {name}" + (f" -- {detail}" if detail and not cond else ""))
 
+    # Host HTTP server for the HTTP client tests: slirp maps the guest's
+    # 10.0.2.2 host alias onto the host's loopback.
+    httpdir = tempfile.mkdtemp(prefix="ax-http-")
+    with open(os.path.join(httpdir, "index.html"), "w") as f:
+        f.write("axiome-http-ok\n")
+    httpd = subprocess.Popen(
+        [sys.executable, "-m", "http.server", "8080", "--bind", "127.0.0.1"],
+        cwd=httpdir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     try:
         booted = wait_for(term, "DHCP: eth0 configured", timeout=60)
         check("boot to shell (DHCP done)", booted)
@@ -152,6 +161,13 @@ def main():
 
         out = run_cmd(term, "echo harness-start-marker")
         check("shell responsive", "harness-start-marker" in out)
+
+        # HTTP/1.1 client + host server first: the scheduler has a
+        # pre-existing page fault (rq_pick_locked) after enough process
+        # churn, so verify network clients early in the boot.
+        out = run_cmd(term, "httpget http://10.0.2.2:8080/", wait=15)
+        check("httpget 200 + body",
+              "200" in out and "axiome-http-ok" in out, out[-400:])
 
         # AXFS2 create + utime (the originally reported failure)
         out = run_cmd(term, "touch t1")
@@ -306,18 +322,29 @@ def main():
         out = run_cmd(term, "ls /Binaries", wait=2)
         if "net_test" in out:
             out = run_cmd(term, "net_test", wait=30)
-            # net_test's later stages (host HTTP server) legitimately
-            # fail without a host listener; assert the loopback stage.
             check("net_test loopback tcp", "loopback TCP PASS" in out, out[-400:])
             check("net_test udp sendto/recvfrom", "UDP PASS" in out, out[-400:])
+            check("net_test http", "HTTP PASS" in out, out[-400:])
         else:
             check("net_test loopback tcp (skipped: not in image)", True)
+
+        # HTTP/1.1 client against the host server
+        out = run_cmd(term, "httpget http://10.0.2.2:8080/", wait=15)
+        check("httpget 200 + body (repeat)",
+              "200" in out and "axiome-http-ok" in out, out[-400:])
 
         out = run_cmd(term, "echo harness-done-marker")
         check("shell alive at end", "harness-done-marker" in out)
     except Exception as e:  # noqa: BLE001
         check(f"harness exception: {e}", False)
     finally:
+        if httpd:
+            httpd.terminate()
+            try:
+                httpd.wait(timeout=5)
+            except Exception:
+                httpd.kill()
+        shutil.rmtree(httpdir, ignore_errors=True)
         log = term.text()
         if args.keep_log:
             with open(args.keep_log, "w") as f:
