@@ -564,6 +564,7 @@ KERNEL_TESTS := \
 	$(BUILD_DIR)/tests/hid_boot_test \
 	$(BUILD_DIR)/tests/kernel_string_test \
 	$(BUILD_DIR)/tests/kernel_net_util_test \
+	$(BUILD_DIR)/tests/rtl8168_test \
 	$(BUILD_DIR)/tests/kernel_layout_test \
 	$(BUILD_DIR)/tests/acpi_s5_test \
 	$(BUILD_DIR)/tests/dynlink_regress_test \
@@ -697,6 +698,12 @@ $(BUILD_DIR)/tests/kernel_string_test: tests/kernel_string_test.c kernel/string.
 $(BUILD_DIR)/tests/kernel_net_util_test: tests/kernel_net_util_test.c kernel/net_util.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(TEST_CFLAGS) $(KERNEL_INC) -o $@ $<
+
+$(BUILD_DIR)/tests/rtl8168_test: tests/rtl8168_test.c \
+		kernel/modules/rtl8168_hw.c kernel/modules/rtl8168.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(TEST_CFLAGS) -I$(REPO_ROOT)/kernel/modules -o $@ \
+		tests/rtl8168_test.c kernel/modules/rtl8168_hw.c
 
 $(BUILD_DIR)/tests/kernel_layout_test: tests/kernel_layout_test.c kernel/elf.h kernel/axiomefs.h
 	@mkdir -p $(@D)
