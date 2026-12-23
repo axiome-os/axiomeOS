@@ -1340,44 +1340,78 @@ static void blit_dirty_surface(struct surface *s)
     s->dirty_h = 0;
 }
 
+/* Push one damaged rect from the GEM buffer to the actual scanout.
+   dirtyfb is a real row copy in the kernel, so separate small rects
+   (content, cursor) are much cheaper than their bounding box. */
+static int present_rect(int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (w <= 0 || h <= 0)
+        return 0;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int32_t)scanout_w) w = (int32_t)scanout_w - x;
+    if (y + h > (int32_t)scanout_h) h = (int32_t)scanout_h - y;
+    if (w <= 0 || h <= 0)
+        return 0;
+    return drm_dirtyfb(scanout.handle, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+}
+
 /* Persistent-scanout frame: repaint dirty surface sub-rects only
    (the panel is a normal surface here). Caller guarantees no
    frame-dirty/overlapped surfaces (see render_frame dispatch). */
 static void render_frame_simple(void)
 {
     int fs_top = fullscreen_top();
+    int old_cx = g_cursor_save_x, old_cy = g_cursor_save_y;
+    int had_old_cursor = g_cursor_save_ok;
     dmg_reset();
-    if (g_cursor_save_ok)
-        dmg_add(g_cursor_save_x, g_cursor_save_y, CURS_W, CURS_H);
     cursor_restore(&scanout);
     for (int i = 0; i < MAX_SURFACES; i++)
     {
         struct surface *s = &g_surfaces[i];
-        if (!s->used || s->dead || !s->dirty || s->frame_dirty)
+        if (!s->used || s->dead)
             continue;
         /* Under a fullscreen surface only it is visible: blitting
-           hidden surfaces would paint over the fullscreen content. */
+           hidden surfaces would paint over the fullscreen content.
+           Drop their pending damage too: it can never be presented
+           until the fullscreen surface goes away (which forces a full
+           composite via surface_free), and keeping it made every
+           keystroke's damage band the union with the hidden panel
+           clock: 124 rows instead of the input's 40. */
         if (fs_top >= 0 && i != fs_top)
+        {
+            s->dirty = 0;
+            s->dirty_w = 0;
+            s->dirty_h = 0;
+            s->frame_dirty = 0;
+            continue;
+        }
+        if (!s->dirty || s->frame_dirty)
             continue;
         blit_dirty_surface(s);
     }
+    /* Content damage, before the cursor joins the picture. */
+    int32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int had_content = g_dmg_valid;
+    if (had_content)
+    {
+        x0 = g_dmg_x0; y0 = g_dmg_y0;
+        x1 = g_dmg_x1; y1 = g_dmg_y1;
+    }
     cursor_snapshot(&scanout, g_cursor_x, g_cursor_y);
     draw_cursor(&scanout, g_cursor_x, g_cursor_y);
-    dmg_add(g_cursor_x, g_cursor_y, CURS_W, CURS_H);
-    /* Present only damaged rows when we tracked any; full flip is the
-       fallback (and the only option after a full composite above). */
-    if (g_dmg_valid)
+    /* Present each rect on its own: the cursor at (0,0) used to union
+       with the input rows and turn a 40-row update into 124+ rows of
+       scanout copy per keystroke. */
+    int failed = 0;
+    if (had_content && x1 > x0 && y1 > y0)
+        failed |= present_rect(x0, y0, x1 - x0, y1 - y0) < 0;
+    if (had_old_cursor)
+        failed |= present_rect(old_cx, old_cy, CURS_W, CURS_H) < 0;
+    failed |= present_rect(g_cursor_x, g_cursor_y, CURS_W, CURS_H) < 0;
+    if (!failed)
     {
-        int32_t x0 = g_dmg_x0 < 0 ? 0 : g_dmg_x0;
-        int32_t y0 = g_dmg_y0 < 0 ? 0 : g_dmg_y0;
-        int32_t x1 = g_dmg_x1 > (int32_t)scanout_w ? (int32_t)scanout_w : g_dmg_x1;
-        int32_t y1 = g_dmg_y1 > (int32_t)scanout_h ? (int32_t)scanout_h : g_dmg_y1;
-        if (x1 > x0 && y1 > y0 &&
-            drm_dirtyfb(scanout.handle, (uint32_t)x0, (uint32_t)y0,
-                        (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)) == 0)
-        {
-            return;
-        }
+        return;
     }
     drm_page_flip(crtc_id, scanout.handle, 0);
 }

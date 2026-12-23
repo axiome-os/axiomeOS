@@ -1380,6 +1380,7 @@ void axmui_window_set_html(axmui_window_t *win, const char *html, const char *cs
     if(css) axmui_css_parse(&win->sheet, css);
     axmui_parse_html(win, html);
     win->needs_layout=1;
+    win->paint_clip=0;
     win->needs_render=1;
 }
 
@@ -1402,10 +1403,28 @@ void axmui_window_paint(axmui_window_t *win){
     if(!win||!win->root) return;
     axmui_compute_styles(win->root, &win->sheet);
     axmui_layout(win->root, win->fb.w, win->fb.h);
+    /* Incremental repaint: when the pending event only changed one
+       widget, clip every primitive to its rect. The clear below and the
+       tree walk still run, but the pixel work is proportional to the
+       clip, not the window. */
+    if(win->paint_clip){
+        int x0 = win->clip_x, y0 = win->clip_y;
+        int x1 = x0 + win->clip_w, y1 = y0 + win->clip_h;
+        if(x0 < 0) x0 = 0;
+        if(y0 < 0) y0 = 0;
+        if(x1 > (int)win->fb.w) x1 = (int)win->fb.w;
+        if(y1 > (int)win->fb.h) y1 = (int)win->fb.h;
+        if(x0 < x1 && y0 < y1){
+            win->fb.clip_on = 1;
+            win->fb.clip_x0 = x0; win->fb.clip_y0 = y0;
+            win->fb.clip_x1 = x1; win->fb.clip_y1 = y1;
+        }
+    }
     uint32_t clear = 0x0F1722u;
     if(win->root->style.bg!=0xFFFFFFFFu) clear=win->root->style.bg;
     axmui_fill_rect(&win->fb, 0,0, win->fb.w, win->fb.h, clear);
     axmui_render_node(&win->fb, win->root);
+    win->fb.clip_on = 0;
 }
 
 /* attach to axw display server surface; returns when window closed */
@@ -1514,7 +1533,13 @@ static void axmui_window_publish(axmui_window_t *win)
 void axmui_window_render(axmui_window_t *win){
     if(!win||!win->root) return;
     if(!win->render_buf)
+    {
         win->render_buf = (uint32_t *)malloc((size_t)win->fb.w * win->fb.h * 4u);
+        /* Fresh buffer is uninitialized: a clipped paint would leave
+           garbage outside the clip and publish it. Resize frees the
+           buffer, so this also covers the post-CONFIGURE frame. */
+        win->paint_clip = 0;
+    }
     if(win->render_buf)
     {
         uint32_t *shm = win->fb.px;
@@ -1526,6 +1551,7 @@ void axmui_window_render(axmui_window_t *win){
     {
         axmui_window_paint(win);
     }
+    win->paint_clip = 0;
     axmui_window_publish(win);
     axw_surface_commit(win->surf);
 }
@@ -1626,6 +1652,7 @@ static void axmui_window_resize(axmui_window_t *win, int w, int h)
     /* Paint the new buffer BEFORE attaching it, then attach+commit:
        the server's first composite of this buffer already has pixels
        (attaching the zeroed buffer first flashed black on resize). */
+    win->paint_clip = 0;
     axmui_window_paint(win);
     axw_surface_attach(win->surf, new_buf, 0, 0);
     axw_surface_damage(win->surf, 0, 0, w, h);
@@ -1663,6 +1690,42 @@ static int axmui_node_hover_visual(axmui_window_t *win, axmui_view_t *node)
     return 0;
 }
 
+/* Incremental repaint bookkeeping: accumulate the window-local rects
+   that an event can change, so the next paint redraws only those.
+   paint_clip=0 (the default) means a full-window paint. */
+static void axmui_clip_reset(axmui_window_t *win)
+{
+    win->paint_clip = 0;
+}
+
+static void axmui_clip_add_rect(axmui_window_t *win, int x, int y, int w, int h)
+{
+    int x0, y0, x1, y1;
+    if(w <= 0 || h <= 0) return;
+    if(!win->paint_clip)
+    {
+        win->paint_clip = 1;
+        win->clip_x = x; win->clip_y = y;
+        win->clip_w = w; win->clip_h = h;
+        return;
+    }
+    x0 = win->clip_x < x ? win->clip_x : x;
+    y0 = win->clip_y < y ? win->clip_y : y;
+    x1 = win->clip_x + win->clip_w; if(x + w > x1) x1 = x + w;
+    y1 = win->clip_y + win->clip_h; if(y + h > y1) y1 = y + h;
+    win->clip_x = x0; win->clip_y = y0;
+    win->clip_w = x1 - x0; win->clip_h = y1 - y0;
+}
+
+/* A widget's box plus a margin for borders/focus rings drawn just
+   outside it. abs_x/abs_y are window coordinates from the last layout. */
+static void axmui_clip_add_node(axmui_window_t *win, axmui_view_t *v)
+{
+    if(!v) return;
+    axmui_clip_add_rect(win, v->abs_x - 6, v->abs_y - 6,
+                        v->w + 12, v->h + 12);
+}
+
 static int axw_axmui_event_handler(struct axw_display *d,
                                    uint32_t sender_id,
                                    uint16_t opcode,
@@ -1689,6 +1752,9 @@ static int axw_axmui_event_handler(struct axw_display *d,
     }
     if(opcode == AXW_POINTER_LEAVE)
     {
+        axmui_clip_reset(win);
+        axmui_clip_add_node(win, win->hovered);
+        axmui_clip_add_node(win, win->active);
         axmui_clear_pseudo(win->root);
         win->hovered=0; win->active=0;
         win->needs_render = 1;
@@ -1721,7 +1787,15 @@ static int axw_axmui_event_handler(struct axw_display *d,
                   axmui_node_hover_visual(win, win->hovered) ||
                   axmui_node_hover_visual(win, prev_active) ||
                   axmui_node_hover_visual(win, win->active))))
+            {
+                /* Repaint only the widgets whose look can change. */
+                axmui_clip_reset(win);
+                axmui_clip_add_node(win, prev_hover);
+                axmui_clip_add_node(win, win->hovered);
+                axmui_clip_add_node(win, prev_active);
+                axmui_clip_add_node(win, win->active);
                 win->needs_render = 1;
+            }
         }
         return 0;
     }
@@ -1743,11 +1817,15 @@ static int axw_axmui_event_handler(struct axw_display *d,
             }
             if(n>0){
                 int idx=-1;
+                axmui_view_t *prev_f = win->focused;
                 for(int k=0;k<n;k++) if(list[k]==win->focused) idx=k;
                 int nxt = (idx+dir+n)%n;
                 win->focused=list[nxt];
                 for(int k=0;k<win->pool_used;k++) win->pool[k].focused=0;
                 list[nxt]->focused=1;
+                axmui_clip_reset(win);
+                axmui_clip_add_node(win, prev_f);
+                axmui_clip_add_node(win, list[nxt]);
                 win->needs_render=1;
             }
         } else {
@@ -1777,11 +1855,15 @@ static int axw_axmui_event_handler(struct axw_display *d,
                     axmui_input_append(f,(char)kc);
                     if(f->on_input) f->on_input(f,f->on_input_data); handled=1;
                 }
+                axmui_clip_reset(win);
+                axmui_clip_add_node(win, f);
                 win->needs_render=1;
             } else {
                 if(kc=='\n'||kc=='\r'){
                     if(f && axmui_str_case_eq(f->tag,"button") && f->on_click){
                         f->on_click(f, f->on_click_data);
+                        axmui_clip_reset(win);
+                        axmui_clip_add_node(win, f);
                         win->needs_render=1; handled=1;
                     }
                 }

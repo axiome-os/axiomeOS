@@ -35,6 +35,12 @@ struct axgui_fb {
     uint32_t handle;
     uint64_t size;
     uint32_t *px;
+    /* Optional paint clip: when clip_on, every primitive and blit
+       touches only this rect (inclusive-exclusive, fb coordinates).
+       axmui's incremental repaint uses it to redraw just the widget
+       that changed instead of the whole window. */
+    int clip_on;
+    int clip_x0, clip_y0, clip_x1, clip_y1;
 };
 
 struct axgui_caps {
@@ -182,6 +188,9 @@ static void axgui_px(struct axgui_fb *fb, int x, int y, uint32_t rgb)
         return;
     if (x < 0 || y < 0 || (uint32_t)x >= fb->w || (uint32_t)y >= fb->h)
         return;
+    if (fb->clip_on &&
+        (x < fb->clip_x0 || y < fb->clip_y0 || x >= fb->clip_x1 || y >= fb->clip_y1))
+        return;
     fb->px[(size_t)y * (fb->pitch / 4) + (size_t)x] = rgb;
 }
 
@@ -196,10 +205,23 @@ static void axgui_fill(struct axgui_fb *fb, int x, int y, int w, int h,
     y0 = y < 0 ? 0 : y;
     x1 = x + w > (int)fb->w ? (int)fb->w : x + w;
     y1 = y + h > (int)fb->h ? (int)fb->h : y + h;
+    if (fb->clip_on)
+    {
+        if (x0 < fb->clip_x0) x0 = fb->clip_x0;
+        if (y0 < fb->clip_y0) y0 = fb->clip_y0;
+        if (x1 > fb->clip_x1) x1 = fb->clip_x1;
+        if (y1 > fb->clip_y1) y1 = fb->clip_y1;
+    }
+    if (x0 >= x1 || y0 >= y1)
+        return;
     stride = fb->pitch / 4;
     for (yy = y0; yy < y1; yy++)
-        for (xx = x0; xx < x1; xx++)
-            fb->px[(size_t)yy * stride + (size_t)xx] = rgb;
+    {
+        uint32_t *row = &fb->px[(size_t)yy * stride + (size_t)x0];
+        int n = x1 - x0;
+        for (xx = 0; xx < n; xx++)
+            row[xx] = rgb;
+    }
 }
 
 static void axgui_rect(struct axgui_fb *fb, int x, int y, int w, int h,
@@ -231,6 +253,14 @@ static void axgui_alpha_blend(struct axgui_fb *fb, int x, int y, int w, int h,
     x0 = x < 0 ? 0 : x; y0 = y < 0 ? 0 : y;
     x1 = x + w > (int)fb->w ? (int)fb->w : x + w;
     y1 = y + h > (int)fb->h ? (int)fb->h : y + h;
+    if (fb->clip_on)
+    {
+        if (x0 < fb->clip_x0) x0 = fb->clip_x0;
+        if (y0 < fb->clip_y0) y0 = fb->clip_y0;
+        if (x1 > fb->clip_x1) x1 = fb->clip_x1;
+        if (y1 > fb->clip_y1) y1 = fb->clip_y1;
+    }
+    if (x0 >= x1 || y0 >= y1) return;
     uint8_t sr = (rgb >> 16) & 0xFF, sg = (rgb >> 8) & 0xFF, sb = rgb & 0xFF;
     size_t stride = fb->pitch / 4;
     for (yy = y0; yy < y1; yy++)
@@ -260,6 +290,14 @@ static void axgui_blur_rect(struct axgui_fb *fb, int x, int y, int w, int h,
     x0 = x < 0 ? 0 : x; y0 = y < 0 ? 0 : y;
     x1 = x + w > (int)fb->w ? (int)fb->w : x + w;
     y1 = y + h > (int)fb->h ? (int)fb->h : y + h;
+    if (fb->clip_on)
+    {
+        if (x0 < fb->clip_x0) x0 = fb->clip_x0;
+        if (y0 < fb->clip_y0) y0 = fb->clip_y0;
+        if (x1 > fb->clip_x1) x1 = fb->clip_x1;
+        if (y1 > fb->clip_y1) y1 = fb->clip_y1;
+    }
+    if (x0 >= x1 || y0 >= y1) return;
     if (x1 <= x0 || y1 <= y0) return;
     /* Simple box blur (horizontal) – intentionally lightweight */
     for (int yy = y0; yy < y1; yy++) {

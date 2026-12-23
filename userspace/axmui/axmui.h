@@ -233,6 +233,13 @@ struct axmui_window {
        (lazy, w*h*4 each) */
     uint32_t *shadow;
     uint32_t *render_buf;
+    /* Pending incremental repaint rect (window-local). paint_clip=0
+       means the next paint must cover the whole window; when set, only
+       this rect is repainted and published. Events that change one
+       widget accumulate their rects here so a hover or keystroke costs
+       that widget, not a full-window repaint. */
+    int paint_clip;
+    int clip_x, clip_y, clip_w, clip_h;
     /* window-level key handler for keys not consumed by the focused view;
        receives the keycode so apps can act on specific keys (Esc) only */
     axmui_key_callback_t on_key;
