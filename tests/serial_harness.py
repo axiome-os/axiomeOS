@@ -295,6 +295,7 @@ def main():
             # net_test's later stages (host HTTP server) legitimately
             # fail without a host listener; assert the loopback stage.
             check("net_test loopback tcp", "loopback TCP PASS" in out, out[-400:])
+            check("net_test udp sendto/recvfrom", "UDP PASS" in out, out[-400:])
         else:
             check("net_test loopback tcp (skipped: not in image)", True)
 

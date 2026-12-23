@@ -268,6 +268,31 @@ long sock_recv(int fd, void *buf, size_t max)
     return ax_syscall6(SYS_SOCKET_RECV, (long)fd, (long)buf, (long)max, 0, 0, 0);
 }
 
+long sock_sendto(int fd, const void *buf, size_t len,
+                 const struct sockaddr *addr, int addrlen)
+{
+    return ax_syscall6(SYS_SOCKET_SENDTO, (long)fd, (long)buf, (long)len,
+                       (long)addr, (long)addrlen, 0);
+}
+
+long sock_recvfrom(int fd, void *buf, size_t max,
+                   struct sockaddr *addr, int *addrlen)
+{
+    return ax_syscall6(SYS_SOCKET_RECVFROM, (long)fd, (long)buf, (long)max,
+                       (long)addr, (long)addrlen, 0);
+}
+
+int sock_shutdown(int fd, int how)
+{
+    return (int)ax_syscall6(SYS_SOCKET_SHUTDOWN, (long)fd, (long)how, 0, 0, 0, 0);
+}
+
+int sock_getsockname(int fd, struct sockaddr *addr, int *addrlen)
+{
+    return (int)ax_syscall6(SYS_SOCKET_GETSOCKNAME, (long)fd, (long)addr,
+                            (long)addrlen, 0, 0, 0);
+}
+
 int sock_close(int fd)
 {
     return (int)ax_syscall6(SYS_SOCKET_CLOSE, (long)fd, 0, 0, 0, 0, 0);

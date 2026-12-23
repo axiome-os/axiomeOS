@@ -196,7 +196,17 @@ int sock_listen(int fd);
 int sock_accept(int fd);
 long sock_send(int fd, const void *buf, size_t len);
 long sock_recv(int fd, void *buf, size_t max);
+long sock_sendto(int fd, const void *buf, size_t len,
+                 const struct sockaddr *addr, int addrlen);
+long sock_recvfrom(int fd, void *buf, size_t max,
+                   struct sockaddr *addr, int *addrlen);
+int sock_shutdown(int fd, int how);
+int sock_getsockname(int fd, struct sockaddr *addr, int *addrlen);
 int sock_close(int fd);
+
+#define SHUT_RD   0
+#define SHUT_WR   1
+#define SHUT_RDWR 2
 
 /* ---- DNS / ICMP (Phase 13) ---- */
 int dns_resolve(const char *name, uint32_t *ip_out);

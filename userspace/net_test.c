@@ -97,6 +97,7 @@ static int test_loopback(void)
         if (rn >= 0) echo[rn < (long)sizeof(echo) ? rn : (long)sizeof(echo) - 1] = 0;
         int ok = rn == (long)strlen(payload) && strcmp(echo, payload) == 0;
         printf("      child: echo %s (%ld bytes)\n", ok ? "OK" : "MISMATCH", rn);
+        sock_shutdown(c, SHUT_WR);
         sock_close(c);
         sys_exit(ok ? 0 : 1);
     }
@@ -116,13 +117,83 @@ static int test_loopback(void)
     if (n < 0) n = 0;
     if (n > 0) sock_send(cfd, buf, (size_t)n);
     printf("      parent: echoed %ld bytes\n", n);
+    /* The child half-closes after reading the echo: recv must return
+       EOF (0) instead of blocking forever. */
+    char fin[8];
+    long e = sock_recv(cfd, fin, sizeof(fin));
+    printf("      parent: recv after peer shutdown -> %ld (expect 0)\n", e);
     sock_close(cfd);
     sock_close(srv);
 
     int status = 0;
     sys_waitpid(pid, &status);
-    int ok = (status == 0) && (n > 0);
+    int ok = (status == 0) && (n > 0) && (e == 0);
     printf("      loopback TCP %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : -1;
+}
+
+static int test_udp(void)
+{
+    printf("  [5] UDP sendto/recvfrom + getsockname...\n");
+
+    int rx = sock_create(AF_INET, SOCK_DGRAM, 0);
+    int tx = sock_create(AF_INET, SOCK_DGRAM, 0);
+    if (rx < 0 || tx < 0)
+    {
+        printf("      FAIL: socket_create\n");
+        if (rx >= 0) sock_close(rx);
+        if (tx >= 0) sock_close(tx);
+        return -1;
+    }
+
+    struct sockaddr_in a;
+    fill_sin(&a, htonl(0x7F000001), 9099);
+    if (sock_bind(rx, (struct sockaddr *)&a, sizeof(a)) != 0)
+    {
+        printf("      FAIL: bind\n");
+        sock_close(rx);
+        sock_close(tx);
+        return -1;
+    }
+
+    struct sockaddr_in local;
+    int llen = sizeof(local);
+    if (sock_getsockname(rx, (struct sockaddr *)&local, &llen) != 0 ||
+        llen != sizeof(local) || local.sin_port != htons(9099))
+    {
+        printf("      FAIL: getsockname\n");
+        sock_close(rx);
+        sock_close(tx);
+        return -1;
+    }
+    printf("      getsockname -> 127.0.0.1:%u (PASS)\n",
+           (unsigned)((local.sin_port >> 8) | ((local.sin_port & 0xFF) << 8)));
+
+    const char *msg = "udp datagram";
+    long sn = sock_sendto(tx, msg, strlen(msg), (struct sockaddr *)&a,
+                          sizeof(a));
+    if (sn != (long)strlen(msg))
+    {
+        printf("      FAIL: sendto (%ld)\n", sn);
+        sock_close(rx);
+        sock_close(tx);
+        return -1;
+    }
+
+    char buf[64];
+    struct sockaddr_in from;
+    int flen = sizeof(from);
+    long rn = sock_recvfrom(rx, buf, sizeof(buf), (struct sockaddr *)&from,
+                            &flen);
+    int ok = rn == (long)strlen(msg) && memcmp(buf, msg, (size_t)rn) == 0 &&
+             from.sin_addr == htonl(0x7F000001) &&
+             flen == (int)sizeof(from);
+    printf("      UDP %s (rn=%ld flen=%d from=%08x port=%u)\n",
+           ok ? "PASS" : "FAIL", rn, flen, from.sin_addr,
+           (unsigned)from.sin_port);
+
+    sock_close(rx);
+    sock_close(tx);
     return ok ? 0 : -1;
 }
 
@@ -247,6 +318,7 @@ int main(void)
     rc |= test_dns();
     rc |= test_ping();
     rc |= test_http();
+    rc |= test_udp();
     printf("=== net_test %s ===\n", rc == 0 ? "PASS" : "FAILED");
     sys_exit(rc == 0 ? 0 : 1);
     return 0;

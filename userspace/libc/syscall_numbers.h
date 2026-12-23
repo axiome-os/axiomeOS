@@ -166,7 +166,13 @@
 #define SYS_FUTEX         109 /* futex(op, uaddr): owner-aware lock (§8)  */
 #define SYS_SETQOS_MAX    110 /* setqos_max(pid, qos): raise a ceiling (§7.3) */
 
-#define __SYS_LAST       111   /* one past the highest number */
+/* ---- socket API completion ---- */
+#define SYS_SOCKET_SENDTO    111 /* sendto(fd, buf, len, addr, addrlen) */
+#define SYS_SOCKET_RECVFROM  112 /* recvfrom(fd, buf, max, addr, addrlen*) */
+#define SYS_SOCKET_SHUTDOWN  113 /* shutdown(fd, how) */
+#define SYS_SOCKET_GETSOCKNAME 114 /* getsockname(fd, addr, addrlen*) */
+
+#define __SYS_LAST       115   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000
