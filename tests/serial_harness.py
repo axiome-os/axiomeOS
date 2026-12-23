@@ -288,6 +288,20 @@ def main():
         out = run_cmd(term, "ps")
         check("ps runs", "ps" not in out or "PID" in out or "init" in out, out[-300:])
 
+        # /Devices/Network configuration surface (before net_test, which
+        # leaves TCP state behind, so a hang here is attributable to us)
+        out = run_cmd(term, "netconfig", wait=5)
+        check("netconfig lists interfaces",
+              "eth0" in out and "lo" in out and "127.0.0.1" in out,
+              out[-300:])
+        out = run_cmd(term, "netconfig eth0 stats", wait=5)
+        check("netconfig stats", "rx packets" in out, out[-300:])
+        out = run_cmd(term, "netconfig lo ip 127.0.0.1", wait=5)
+        out2 = run_cmd(term, "netconfig lo", wait=5)
+        check("netconfig write roundtrip",
+              "cannot" not in out and "127.0.0.1" in out2,
+              (out + out2)[-300:])
+
         # loopback TCP self-test if present in the image
         out = run_cmd(term, "ls /Binaries", wait=2)
         if "net_test" in out:

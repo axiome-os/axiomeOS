@@ -126,6 +126,7 @@ $(KERNEL_ELF): userspace include/bootsplash_assets.h
 # Userspace build variables (defined before the target so prerequisites expand at parse time)
 USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	login su chmod chown vfs_test ipc_test proc_test driver_test net_test \
+	netconfig \
 	kill kxtload kxtunload syslogd oobe date burn forkt ping \
 	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
