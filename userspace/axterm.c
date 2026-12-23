@@ -1844,8 +1844,10 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
 
     for (;;)
     {
+        int had_work = 0;
         /* Dispatch axw events (keyboard input, etc.) */
-        axw_dispatch(g_disp);
+        if (axw_dispatch(g_disp) > 0)
+            had_work = 1;
 
         if (!g_running)
             break;
@@ -1856,10 +1858,12 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
         {
             term_feed(&g_term, out, (size_t)r);
             g_need_render = 1;
+            had_work = 1;
         }
         else if (r == 0)
         {
             g_out_eof = 1;
+            had_work = 1;
         }
 
         /* Check if shell exited */
@@ -1889,6 +1893,7 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
         {
             g_need_render = 0;
             axterm_render_frame();
+            had_work = 1;
         }
 
         if (g_out_eof && g_shell_gone)
@@ -1903,7 +1908,12 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
             }
             axgui_msleep(10);
         }
-        sys_yield();
+        else if (had_work)
+            sys_yield();
+        else
+            /* Nothing arrived: the fds are non-blocking, so a bare yield
+               busy-polls. Nap 2 ms instead (bounded by the 1 ms tick). */
+            axgui_msleep(2);
     }
 
     /* Cleanup */
