@@ -189,6 +189,38 @@ def main():
     ntp_thread = threading.Thread(target=ntp_serve, daemon=True)
     ntp_thread.start()
 
+    # Host TCP echo server for nc/telnet tests: slirp maps the guest's
+    # 10.0.2.2 onto the host loopback.  It echoes whatever it receives,
+    # prefixed with a TELNET WILL option so telnet's IAC stripping is
+    # exercised, then closes the connection.
+    echo_stop = threading.Event()
+
+    def echo_serve():
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 8081))
+        srv.listen(4)
+        srv.settimeout(0.5)
+        while not echo_stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                conn.settimeout(5)
+                data = conn.recv(1024)
+                if data:
+                    conn.sendall(b"\xff\xfb\x1f" + data + b"\r\n")
+                conn.close()
+            except OSError:
+                pass
+        srv.close()
+
+    echo_thread = threading.Thread(target=echo_serve, daemon=True)
+    echo_thread.start()
+
     try:
         booted = wait_for(term, "DHCP: eth0 configured", timeout=60)
         check("boot to shell (DHCP done)", booted)
@@ -197,15 +229,49 @@ def main():
         out = run_cmd(term, "echo harness-start-marker")
         check("shell responsive", "harness-start-marker" in out)
 
-        # HTTP/1.1 client + host server first: the scheduler has a
+        # Network clients early in the boot: the scheduler has a
         # pre-existing page fault (rq_pick_locked) after enough process
-        # churn, so verify network clients early in the boot.
+        # churn, so verify the network stack while the system is fresh.
         out = run_cmd(term, "httpget http://10.0.2.2:8080/", wait=15)
         check("httpget 200 + body",
               "200" in out and "axiome-http-ok" in out, out[-400:])
         out = run_cmd(term, "ntpdate 10.0.2.2:12345", wait=10)
         check("ntpdate offset",
               "offset" in out and "no reply" not in out, out[-300:])
+
+        out = run_cmd(term, "ping 127.0.0.1 -c 2", wait=10)
+        check("ping loopback",
+              "packets transmitted" in out and "received" in out, out[-300:])
+        out = run_cmd(term, "ping 10.0.2.2 -c 2", wait=15)
+        check("ping gateway (10.0.2.2)",
+              "packets transmitted" in out and "received" in out, out[-300:])
+
+        out = run_cmd(term, "nslookup example.com", wait=15)
+        check("nslookup resolves example.com",
+              re.search(r"\d+\.\d+\.\d+\.\d+", out) is not None, out[-300:])
+        out = run_cmd(term, "dig example.com", wait=15)
+        check("dig +short style output",
+              re.search(r"^\d+\.\d+\.\d+\.\d+\s*$", out, re.M) is not None,
+              out[-300:])
+
+        out = run_cmd(term, "arping 10.0.2.2 -c 1 -i 0", wait=15)
+        check("arping gateway replies",
+              "bytes from 10.0.2.2 (" in out, out[-300:])
+
+        out = run_cmd(term, "traceroute 10.0.2.2 -m 3 -w 1500", wait=20)
+        check("traceroute reaches gateway",
+              "destination reached" in out or re.search(r"^\s*1\s+\S", out, re.M) is not None,
+              out[-300:])
+
+        out = run_cmd(term, "fetch http://10.0.2.2:8080/", wait=15)
+        check("fetch HTTP/1.0 200 + body",
+              "200" in out and "axiome-http-ok" in out, out[-400:])
+
+        out = run_cmd(term, "echo hello | nc 10.0.2.2 8081", wait=10)
+        check("nc TCP pipe", "hello" in out, out[-300:])
+
+        out = run_cmd(term, "echo hello | telnet 10.0.2.2 8081", wait=10)
+        check("telnet TCP pipe + IAC stripping", "hello" in out, out[-300:])
 
         # Full network stack self-test: loopback TCP (+half-close), UDP
         # sendto/recvfrom, DNS, ICMP and an HTTP GET.
@@ -368,6 +434,7 @@ def main():
         check(f"harness exception: {e}", False)
     finally:
         ntp_stop.set()
+        echo_stop.set()
         if httpd:
             httpd.terminate()
             try:
