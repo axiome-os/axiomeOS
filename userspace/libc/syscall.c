@@ -316,6 +316,19 @@ int ping(uint32_t dst_be32, uint32_t timeout_ms, uint32_t *rtt_us)
                         (long)rtt_us, 0, 0, 0);
 }
 
+int arp_resolve_if(const char *ifname, uint32_t ip, uint8_t mac[6])
+{
+    return (int)ax_syscall6(SYS_ARP_RESOLVE, (long)ifname, (long)ip,
+                            (long)mac, 0, 0, 0);
+}
+
+int icmp_probe(uint32_t dst, unsigned ttl, unsigned timeout_ms,
+               uint32_t *src_out, uint32_t *rtt_us)
+{
+    return (int)ax_syscall6(SYS_ICMP_PROBE, (long)dst, (long)ttl,
+                            (long)timeout_ms, (long)src_out, (long)rtt_us, 0);
+}
+
 uid_t getuid(void)  { return (uid_t)ax_syscall6(SYS_GETUID, 0,0,0,0,0,0); }
 uid_t geteuid(void) { return (uid_t)ax_syscall6(SYS_GETEUID, 0,0,0,0,0,0); }
 gid_t getgid(void)  { return (gid_t)ax_syscall6(SYS_GETGID, 0,0,0,0,0,0); }

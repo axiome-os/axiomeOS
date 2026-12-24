@@ -216,6 +216,20 @@ int ping(uint32_t dst_be32, uint32_t timeout_ms, uint32_t *rtt_us);
 int ntp_sync(uint32_t server, unsigned short port, unsigned int timeout_ms,
              long long *offset_us);
 
+/* Resolve IPv4 address `ip` to a MAC address on interface `ifname` via the
+   kernel's ARP client.  Fills `mac` (6 bytes).  Returns 0 on success, -1 on
+   timeout or unknown interface. */
+int arp_resolve_if(const char *ifname, uint32_t ip, uint8_t mac[6]);
+
+/*
+ * ICMP probe with forced IP TTL (traceroute building block).
+ * Returns: 0 = echo reply from dst (destination reached, *rtt_us set),
+ *          1 = ICMP Time Exceeded from *src_out (intermediate hop),
+ *         -1 = timeout or error.
+ */
+int icmp_probe(uint32_t dst, unsigned ttl, unsigned timeout_ms,
+               uint32_t *src_out, uint32_t *rtt_us);
+
 /* Must match kernel/sched.h struct proc_info exactly */
 struct proc_info {
     int pid;
