@@ -126,8 +126,9 @@ $(KERNEL_ELF): userspace include/bootsplash_assets.h
 # Userspace build variables (defined before the target so prerequisites expand at parse time)
 USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	login su chmod chown vfs_test ipc_test proc_test driver_test net_test \
-	netconfig httpget ntpdate \
-	kill kxtload kxtunload syslogd oobe date burn forkt ping \
+	netconfig httpget ntpdate ping \
+	nslookup dig ifconfig fetch wget nc telnet arping traceroute \
+	kill kxtload kxtunload syslogd oobe date burn forkt \
 	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
@@ -277,6 +278,9 @@ userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL
 $(BUILD_DIR)/%_user.o: userspace/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+# fetch.c/wget.c #include http_client.c: make it an explicit prerequisite so
+# edits to the shared protocol engine relink those binaries.
+$(BUILD_DIR)/fetch_user.o $(BUILD_DIR)/wget_user.o: userspace/http_client.c
 
 $(BUILD_DIR)/deploy/%.o: userspace/deploy/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
