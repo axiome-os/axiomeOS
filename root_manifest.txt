@@ -62,6 +62,16 @@ Binaries/net_test           0755  0  0  f  bin:userspace/net_test.elf
 Binaries/netconfig          0755  0  0  f  bin:userspace/netconfig.elf
 Binaries/httpget            0755  0  0  f  bin:userspace/httpget.elf
 Binaries/ntpdate            0755  0  0  f  bin:userspace/ntpdate.elf
+Binaries/nslookup           0755  0  0  f  bin:userspace/nslookup.elf
+Binaries/dig                0755  0  0  f  bin:userspace/dig.elf
+Binaries/ifconfig           0755  0  0  f  bin:userspace/ifconfig.elf
+Binaries/ip                 0755  0  0  f  bin:userspace/ifconfig.elf
+Binaries/fetch              0755  0  0  f  bin:userspace/fetch.elf
+Binaries/wget               0755  0  0  f  bin:userspace/wget.elf
+Binaries/nc                 0755  0  0  f  bin:userspace/nc.elf
+Binaries/telnet             0755  0  0  f  bin:userspace/telnet.elf
+Binaries/arping             0755  0  0  f  bin:userspace/arping.elf
+Binaries/traceroute         0755  0  0  f  bin:userspace/traceroute.elf
 Binaries/kill               0755  0  0  f  bin:userspace/kill.elf
 Binaries/fault_test         0755  0  0  f  bin:userspace/fault_test.elf
 Binaries/hog                0755  0  0  f  bin:userspace/hog.elf
