@@ -65,6 +65,13 @@ int feof(FILE *stream);
 int ferror(FILE *stream);
 void clearerr(FILE *stream);
 
+/* Positioning (stub implementations: axiomeOS userspace loads fonts into
+   memory and uses FreeType's memory stream, so file-position ops are not
+   needed for real work; they exist only to satisfy FreeType's stream
+   interface declarations). */
+long ftell(FILE *stream);
+int fseek(FILE *stream, long offset, int whence);
+
 /* Internal: flush both stdout buffers (printf + FILE paths).
    Called by sys_exit/exit/crt0 before the raw exit syscall. */
 void ax_stdio_flush_all(void);

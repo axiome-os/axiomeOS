@@ -208,7 +208,7 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
-userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL)
+userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
 	@:
 
 $(BUILD_DIR)/user_crt0.o: userspace/libc/crt0.c $(USER_HEADERS)
@@ -267,6 +267,37 @@ $(LIB_ALUMINIUM_SL): $(LIB_ALUMINIUM_OBJS) userspace/libaluminium.ld
 	@mkdir -p $(@D)
 	$(LD) -shared -T userspace/libaluminium.ld --hash-style=sysv \
 		-soname libaluminium.sl -z max-page-size=0x1000 -o $@ $(LIB_ALUMINIUM_OBJS)
+
+# FreeType shared library (ports/freetype pinned at VER-2-15-0; config in
+# ports/freetype-axiome disables zlib/bzip2/png/harfbuzz/iconv and enables
+# only the TrueType driver + smooth/alpha8 rasterizer).
+FREETYPE_CFLAGS := $(LIBC_CFLAGS) -DFT2_BUILD_LIBRARY \
+	-I ports/freetype-axiome -I ports/freetype/include
+
+FREETYPE_SRCS := \
+	ports/freetype/src/base/ftbase.c \
+	ports/freetype/src/base/ftdebug.c \
+	ports/freetype/src/base/ftinit.c \
+	ports/freetype/src/base/ftglyph.c \
+	ports/freetype/src/base/ftsystem.c \
+	ports/freetype/src/raster/raster.c \
+	ports/freetype/src/smooth/ftgrays.c \
+	ports/freetype/src/sfnt/sfnt.c \
+	ports/freetype/src/truetype/truetype.c
+FREETYPE_OBJS := $(patsubst ports/freetype/%.c,$(BUILD_DIR)/freetype/%.o,$(FREETYPE_SRCS))
+
+LIB_FREETYPE_SL := userspace/libfreetype.sl
+
+$(FREETYPE_OBJS): $(BUILD_DIR)/freetype/%.o: ports/freetype/%.c
+	@mkdir -p $(@D)
+	$(CC) $(FREETYPE_CFLAGS) -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
+
+$(LIB_FREETYPE_SL): $(FREETYPE_OBJS) userspace/libfreetype.ld
+	@mkdir -p $(@D)
+	$(LD) -shared -T userspace/libfreetype.ld --hash-style=sysv \
+		-soname libfreetype.sl -z max-page-size=0x1000 -o $@ $(FREETYPE_OBJS)
+
+-include $(FREETYPE_OBJS:.o=.d)
 
 # All shared libraries are passed to the linker, but --as-needed keeps
 # DT_NEEDED limited to the ones the program actually consumes (symbols it
