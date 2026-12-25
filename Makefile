@@ -205,7 +205,7 @@ FT_FONT_OBJ := $(BUILD_DIR)/axmui/ft_font.o
 AXMU_OBJS := $(AXMUI_OBJS) $(FT_FONT_OBJ)
 AXMU_SL := userspace/axmui.sl
 
-FT_CFLAGS := $(USER_BASE_CFLAGS) -DFT_CONFIG_MODULES_H=\"<freetype/config/ftmodule.h>\" -I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
+FT_CFLAGS := $(USER_BASE_CFLAGS) -DFT_CONFIG_MODULES_H='<freetype/config/ftmodule.h>' -I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \

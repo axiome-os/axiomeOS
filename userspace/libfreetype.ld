@@ -9,7 +9,10 @@ PHDRS
 
 SECTIONS
 {
-    . = 0x18000000000;
+    /* 0x1b000000000: after libc 0x18000000000, libaluminium 0x19000000000,
+       axmui 0x1a000000000. The kernel maps at link-time VA (zero bias), so
+       each library needs a distinct base or they collide. */
+    . = 0x1b000000000;
 
     .text : {
         *(.text*)
