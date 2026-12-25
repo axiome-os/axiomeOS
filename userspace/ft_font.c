@@ -164,18 +164,16 @@ void ft_font_free(struct ft_font *font)
     free(font);
 }
 
-int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
-                       uint32_t cp, int baseline_y, int x, uint32_t fg,
-                       uint32_t bg)
+/* Draw an already-loaded glyph slot at (x, baseline_y), blending fg/bg by
+   coverage. Returns glyph advance in pixels, or -1 on failure. */
+static int ft_font_draw_loaded(struct ft_font *font, struct axgui_fb *fb,
+                               FT_GlyphSlot slot, int baseline_y, int x,
+                               uint32_t fg, uint32_t bg)
 {
-    (void)bg;   /* existing pixel serves as background via ft_blend_pixel */
-    if (!font || !font->face || !fb || !fb->px)
+    (void)font; (void)bg;   /* existing pixel serves as background via blend */
+    if (!slot || !fb || !fb->px)
         return -1;
 
-    if (FT_Load_Char(font->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0)
-        return -1;
-
-    FT_GlyphSlot slot = font->face->glyph;
     if (slot->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY ||
         !slot->bitmap.buffer)
         return -1;
@@ -220,6 +218,20 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
     return (int)((slot->advance.x + 32) >> 6);
 }
 
+int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
+                       uint32_t cp, int baseline_y, int x, uint32_t fg,
+                       uint32_t bg)
+{
+    if (!font || !font->face || !fb || !fb->px)
+        return -1;
+
+    if (FT_Load_Char(font->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0)
+        return -1;
+
+    return ft_font_draw_loaded(font, fb, font->face->glyph, baseline_y, x,
+                               fg, bg);
+}
+
 int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
                       const char *s, int x, int y, uint32_t fg, uint32_t bg,
                       int max_width)
@@ -251,23 +263,31 @@ int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
             continue;
         }
 
-        /* Measure the glyph's advance BEFORE drawing: if it would push the
-           cursor past max_width, skip it (and all remaining glyphs). This
-           prevents truncation like "setu" instead of "setup". */
+        /* Load once with bitmap: check actual ink width against max_width
+           BEFORE drawing, so an overflowing glyph is skipped entirely
+           (no truncation like "setu" instead of "setup"). */
         FT_UInt glyph_index = FT_Get_Char_Index(font->face, cp);
         if (!glyph_index)
             glyph_index = FT_Get_Char_Index(font->face, '?');
-        FT_Load_Glyph(font->face, glyph_index, FT_LOAD_NO_BITMAP);
-        int adv = (int)((font->face->glyph->advance.x + 32) >> 6);
-        if (max_width >= 0 && (cx + adv - x) > max_width)
+        if (FT_Load_Char(font->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0)
+            continue;
+
+        FT_GlyphSlot slot = font->face->glyph;
+        int adv = (int)((slot->advance.x + 32) >> 6);
+
+        /* Check ink width: does this glyph's bitmap fit within max_width?
+           Use the actual ink right edge (cx + bitmap_left + bitmap_width),
+           not the advance, so we don't skip glyphs whose ink fits even
+           when the advance is wide. Prevents truncation like "setu"
+           instead of "setup". */
+        int ink_right_edge = cx + slot->bitmap_left + (int)slot->bitmap.width;
+        if (max_width >= 0 && ink_right_edge > x + max_width)
             break;
 
-        int drawn = ft_font_draw_glyph(font, fb, cp, baseline_y, cx, fg, bg);
+        int drawn = ft_font_draw_loaded(font, fb, slot, baseline_y, cx, fg, bg);
         if (drawn < 0)
             drawn = adv;
         cx += drawn;
-        if (max_width >= 0 && (cx - x) > max_width)
-            break;
     }
     return cx - x;
 }
