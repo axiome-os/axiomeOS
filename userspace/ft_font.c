@@ -165,7 +165,8 @@ void ft_font_free(struct ft_font *font)
 }
 
 int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
-                       uint32_t cp, int x, int y, uint32_t fg, uint32_t bg)
+                       uint32_t cp, int baseline_y, int x, uint32_t fg,
+                       uint32_t bg)
 {
     (void)bg;   /* existing pixel serves as background via ft_blend_pixel */
     if (!font || !font->face || !fb || !fb->px)
@@ -184,9 +185,11 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
     int bx = (int)slot->bitmap_left;
     int by = (int)slot->bitmap_top;
 
-    /* Caller passes y as the top of the text line (like the bitmap font).
-       The glyph bitmap's top row sits at y; the baseline is then at y + by. */
-    int gy0 = y;
+    /* Baseline alignment: all glyphs sit on the same baseline. bitmap_top is
+       the distance from the baseline to the top of the bitmap, so the
+       bitmap's first row is at baseline_y - by. Capital letters and
+       descenders (p, q, y, etc.) share one flat baseline. */
+    int gy0 = baseline_y - by;
     int stride = (int)(fb->pitch / 4);
     int clip_on = fb->clip_on;
     int cx0 = clip_on ? fb->clip_x0 : 0;
@@ -213,7 +216,8 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
         }
     }
 
-    return (int)(slot->advance.x >> 6);
+    /* Round advance to nearest pixel instead of truncating. */
+    return (int)((slot->advance.x + 32) >> 6);
 }
 
 int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
@@ -223,6 +227,9 @@ int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
     if (!font || !fb || !s)
         return 0;
     int cx = x;
+    /* Common baseline for every glyph in this line: ascender pixels below
+       the line top. This keeps capitals and descenders on one flat line. */
+    int baseline_y = y + font->face->size->metrics.ascender / 64;
     const uint8_t *p = (const uint8_t *)s;
     const uint8_t *end = p;
     while (*end)
@@ -240,14 +247,27 @@ int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
         {
             cx = x;
             y += ft_font_line_height(font);
+            baseline_y = y + font->face->size->metrics.ascender / 64;
             continue;
         }
-        int adv = ft_font_draw_glyph(font, fb, cp, cx, y, fg, bg);
-        if (adv < 0)
-            adv = font->size_px / 2;
-        cx += adv;
+
+        /* Measure the glyph's advance BEFORE drawing: if it would push the
+           cursor past max_width, skip it (and all remaining glyphs). This
+           prevents truncation like "setu" instead of "setup". */
+        FT_UInt glyph_index = FT_Get_Char_Index(font->face, cp);
+        if (!glyph_index)
+            glyph_index = FT_Get_Char_Index(font->face, '?');
+        FT_Load_Glyph(font->face, glyph_index, FT_LOAD_NO_BITMAP);
+        int adv = (int)((font->face->glyph->advance.x + 32) >> 6);
+        if (max_width >= 0 && (cx + adv - x) > max_width)
+            break;
+
+        int drawn = ft_font_draw_glyph(font, fb, cp, baseline_y, cx, fg, bg);
+        if (drawn < 0)
+            drawn = adv;
+        cx += drawn;
         if (max_width >= 0 && (cx - x) > max_width)
-            break; /* stop drawing once we exceed the allotted width */
+            break;
     }
     return cx - x;
 }
