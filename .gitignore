@@ -26,3 +26,8 @@ include/bootsplash_assets.h
 
 # Python bytecode
 __pycache__/
+
+# Vendored build-time font source (Terminus BDF, pulled from the mirror below
+# and converted by tools/fontconv/bdf2c.py into kernel/font_unicode.h):
+# https://github.com/mikebeaton/terminus-font-4.49.1.git
+tools/terminus-font/
