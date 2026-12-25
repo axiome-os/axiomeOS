@@ -22,8 +22,12 @@
 /* Window geometry constants (WM_WIN_W/H, WM_SHM_*). wm_abi.h is kept for
    these constants only; the seqlock runtime (axclient/compositor) is gone. */
 #include "wm_abi.h"
-/* 8x16 console font (kernel/font8x16.h). */
-#include "font8x16.h"
+/* 8x16 Terminus console font (kernel/font_unicode.h), generated from the
+   Terminus ter-u16n.bdf via tools/fontconv/bdf2c.py. Covers ASCII, Latin-1
+   Supplement, Greek, Cyrillic and common symbols; codepoints without a glyph
+   render as '?'. */
+#include "font_unicode.h"
+#include "utf8.h"
 
 /* ---- framebuffer / capability types (DRI dumb-buffer path removed;
    clients now draw into SHM/axw buffers they own) ---- */
@@ -319,22 +323,22 @@ static inline int axgui_has_cap(struct axgui_caps *c, uint64_t cap)
     return c && (c->caps & cap);
 }
 
-static void axgui_glyph(struct axgui_fb *fb, char c, int x, int y,
+static void axgui_glyph(struct axgui_fb *fb, uint32_t cp, int x, int y,
                         uint32_t fg, uint32_t bg)
 {
-    unsigned int idx;
     int row, col;
-    if ((unsigned char)c < FONT_FIRST_CHAR || (unsigned char)c > FONT_LAST_CHAR)
-        c = '?';
-    idx = (unsigned int)((unsigned char)c - FONT_FIRST_CHAR);
-    if (idx >= FONT_NUM_CHARS)
+    int idx = uni_font_lookup(cp);
+    if (idx < 0)
+        idx = uni_font_lookup((uint32_t)'?');   /* unrepresentable -> '?' */
+    if (idx < 0)
         return;
+    const uint8_t *bits = uni_font_bitmap[idx];
     for (row = 0; row < FONT_HEIGHT; row++)
     {
-        uint8_t bits = font8x16[idx][row];
+        uint8_t b = bits[row];
         for (col = 0; col < FONT_WIDTH; col++)
             axgui_px(fb, x + col, y + row,
-                     (bits & (1 << (7 - col))) ? fg : bg);
+                     (b & (1 << (7 - col))) ? fg : bg);
     }
 }
 
@@ -344,44 +348,57 @@ static void axgui_text(struct axgui_fb *fb, const char *s, int x, int y,
     int cx = x;
     if (!s)
         return;
-    while (*s)
+    /* Decode the UTF-8 byte stream into codepoints; each codepoint is one
+       cell in the fixed-width phase-1 font. Malformed bytes render '?'. */
+    const uint8_t *p = (const uint8_t *)s;
+    const uint8_t *end = p;
+    while (*end)
+        end++;
+    while (p < end)
     {
-        if (*s == '\n')
+        const uint8_t *q = p;
+        uint32_t cp = ax_utf8_next(&p, end);
+        if (p == q)            /* undecodable byte: advance one to avoid spin */
+            p = q + 1, cp = '?';
+        if (cp == '\n')
         {
             cx = x;
             y += FONT_HEIGHT;
+            continue;
         }
-        else
-        {
-            axgui_glyph(fb, *s, cx, y, fg, bg);
-            cx += FONT_WIDTH;
-        }
-        s++;
+        axgui_glyph(fb, cp, cx, y, fg, bg);
+        cx += FONT_WIDTH;
     }
 }
 
-/* Fixed-width text clipped to `max_chars` cells (pads with bg). */
+/* Fixed-width text clipped to `max_chars` cells (pads with bg). Counts
+   codepoints, not bytes, so multibyte UTF-8 is clipped at a cell boundary. */
 static void axgui_text_cell(struct axgui_fb *fb, const char *s, int max_chars,
                             int x, int y, uint32_t fg, uint32_t bg)
 {
+    const uint8_t *p = (const uint8_t *)s;
+    const uint8_t *end = p;
+    while (*end)
+        end++;
     int i;
-    for (i = 0; i < max_chars; i++)
+    for (i = 0; i < max_chars && p < end; i++)
     {
-        char c = s[i];
-        if (!c)
-            c = ' ';
-        axgui_glyph(fb, c, x + i * FONT_WIDTH, y, fg, bg);
+        const uint8_t *q = p;
+        uint32_t cp = ax_utf8_next(&p, end);
+        if (p == q)
+            p = q + 1, cp = '?';
+        axgui_glyph(fb, cp, x + i * FONT_WIDTH, y, fg, bg);
     }
+    for (; i < max_chars; i++)
+        axgui_glyph(fb, (uint32_t)' ', x + i * FONT_WIDTH, y, fg, bg);
 }
 
+/* Text width in pixels, counting codepoints (one cell each in phase 1). */
 static int axgui_text_width(const char *s)
 {
-    int n = 0;
     if (!s)
         return 0;
-    while (*s++)
-        n++;
-    return n * FONT_WIDTH;
+    return (int)ax_utf8_width(s) * FONT_WIDTH;
 }
 
 /* 12x12 mouse pointer (white arrow, black outline). */
