@@ -24,9 +24,12 @@ void ft_font_free(struct ft_font *font);
 int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
                        uint32_t cp, int x, int y, uint32_t fg, uint32_t bg);
 
-/* Render UTF-8 text onto fb. Returns total advance width in pixels. */
+/* Render UTF-8 text onto fb. Stops drawing when the cursor advances past
+   `max_width` pixels from the start x (pass -1 for no limit). Returns total
+   advance width in pixels. */
 int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
-                      const char *s, int x, int y, uint32_t fg, uint32_t bg);
+                      const char *s, int x, int y, uint32_t fg, uint32_t bg,
+                      int max_width);
 
 /* Measure UTF-8 text width in pixels. */
 int ft_font_text_width(struct ft_font *font, const char *s);

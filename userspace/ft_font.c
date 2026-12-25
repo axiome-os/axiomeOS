@@ -184,8 +184,9 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
     int bx = (int)slot->bitmap_left;
     int by = (int)slot->bitmap_top;
 
-    /* baseline at y; glyph top at y - by */
-    int gy0 = y - by;
+    /* Caller passes y as the top of the text line (like the bitmap font).
+       The glyph bitmap's top row sits at y; the baseline is then at y + by. */
+    int gy0 = y;
     int stride = (int)(fb->pitch / 4);
     int clip_on = fb->clip_on;
     int cx0 = clip_on ? fb->clip_x0 : 0;
@@ -216,7 +217,8 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
 }
 
 int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
-                      const char *s, int x, int y, uint32_t fg, uint32_t bg)
+                      const char *s, int x, int y, uint32_t fg, uint32_t bg,
+                      int max_width)
 {
     if (!font || !fb || !s)
         return 0;
@@ -244,6 +246,8 @@ int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
         if (adv < 0)
             adv = font->size_px / 2;
         cx += adv;
+        if (max_width >= 0 && (cx - x) > max_width)
+            break; /* stop drawing once we exceed the allotted width */
     }
     return cx - x;
 }
