@@ -7,3 +7,6 @@
 [submodule "ports/aluminium"]
 	path = ports/aluminium
 	url = https://github.com/axiome-os/aluminium.git
+[submodule "ports/freetype"]
+	path = ports/freetype
+	url = https://gitlab.freedesktop.org/freetype/freetype.git
