@@ -160,7 +160,8 @@ USER_HEADERS := $(wildcard userspace/libc/*.h userspace/*.h \
 LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/stdlib.c userspace/libc/stdio.c \
 	userspace/libc/syscall.c userspace/libc/signal.c \
-	userspace/libc/time.c userspace/libc/getopt.c userspace/libc/fnmatch.c
+	userspace/libc/time.c userspace/libc/getopt.c userspace/libc/fnmatch.c \
+	userspace/libc/utf8.c
 LIBC_OBJS := $(patsubst userspace/libc/%.c, $(BUILD_DIR)/libc_%.o, $(LIBC_SRCS))
 LIBC_SL := userspace/libc.sl
 
