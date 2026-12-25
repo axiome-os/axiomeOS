@@ -26,8 +26,9 @@ static inline uint32_t ft_blend_pixel(uint32_t bg, uint32_t fg,
 struct ft_font {
     FT_Library library;
     FT_Face face;
+    void *data;     /* font file data, kept alive for the face's lifetime */
     int size_px;
-    int lib_owned; /* 1 if we initialized the library */
+    int lib_owned;  /* 1 if we initialised the library */
 };
 
 static FT_Library s_ft_lib;
@@ -53,6 +54,50 @@ static void ft_lib_release(void)
     }
 }
 
+/* Read an entire file into a freshly malloc'd buffer (VFS). The caller must
+   free() it. Sets *out_size on success. Returns NULL on failure. */
+static uint8_t *read_file(const char *path, size_t *out_size)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return NULL;
+
+    size_t cap = 4096, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf)
+    {
+        close(fd);
+        return NULL;
+    }
+
+    long n;
+    while ((n = read(fd, buf + len, cap - len)) > 0)
+    {
+        len += (size_t)n;
+        if (len == cap)
+        {
+            uint8_t *nb = (uint8_t *)realloc(buf, cap * 2);
+            if (!nb)
+            {
+                free(buf);
+                close(fd);
+                return NULL;
+            }
+            buf = nb;
+            cap *= 2;
+        }
+    }
+    close(fd);
+    if (n < 0)
+    {
+        free(buf);
+        return NULL;
+    }
+
+    *out_size = len;
+    return buf;
+}
+
 struct ft_font *ft_font_load(const char *path, int size_px)
 {
     if (!path || size_px <= 0)
@@ -61,9 +106,22 @@ struct ft_font *ft_font_load(const char *path, int size_px)
     if (ft_lib_ensure() != 0)
         return (struct ft_font *)0;
 
-    FT_Face face = (FT_Face)0;
-    if (FT_New_Face(s_ft_lib, path, 0, &face) != 0)
+    /* Read the font file into memory and use FT_New_Memory_Face. The
+       freestanding stdlib lacks working fseek/ftell, which FT_New_Face
+       needs to probe file size; memory-based loading avoids them entirely.
+       The data buffer is kept alive for the face's lifetime. */
+    size_t fsize = 0;
+    uint8_t *data = read_file(path, &fsize);
+    if (!data)
     {
+        ft_lib_release();
+        return (struct ft_font *)0;
+    }
+
+    FT_Face face = (FT_Face)0;
+    if (FT_New_Memory_Face(s_ft_lib, data, (FT_Long)fsize, 0, &face) != 0)
+    {
+        free(data);
         ft_lib_release();
         return (struct ft_font *)0;
     }
@@ -72,6 +130,7 @@ struct ft_font *ft_font_load(const char *path, int size_px)
     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(size_px << 6), 72, 72) != 0)
     {
         FT_Done_Face(face);
+        free(data);
         ft_lib_release();
         return (struct ft_font *)0;
     }
@@ -80,12 +139,14 @@ struct ft_font *ft_font_load(const char *path, int size_px)
     if (!font)
     {
         FT_Done_Face(face);
+        free(data);
         ft_lib_release();
         return (struct ft_font *)0;
     }
 
     font->library = s_ft_lib;
     font->face = face;
+    font->data = data;   /* keep file data alive for the face's lifetime */
     font->size_px = size_px;
     font->lib_owned = 1;
     return font;
@@ -97,6 +158,8 @@ void ft_font_free(struct ft_font *font)
         return;
     if (font->face)
         FT_Done_Face(font->face);
+    if (font->data)
+        free(font->data);
     ft_lib_release();
     free(font);
 }
@@ -104,6 +167,7 @@ void ft_font_free(struct ft_font *font)
 int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
                        uint32_t cp, int x, int y, uint32_t fg, uint32_t bg)
 {
+    (void)bg;   /* existing pixel serves as background via ft_blend_pixel */
     if (!font || !font->face || !fb || !fb->px)
         return -1;
 
