@@ -8,6 +8,7 @@
 #include "axw-protocol.h"
 #include "axw-client.h"
 #include "axgui.h"
+#include "ft_font.h"
 #include "syscall.h"
 #include "stdio.h"
 #include "string.h"
@@ -38,6 +39,7 @@ static struct axw_buffer *g_buf;
 static long g_shmid = -1;
 static uint32_t g_surf_id;
 static struct axgui_fb g_fb;
+static struct ft_font *g_font;   /* FreeType UI font (DejaVuSans 16px) */
 static int g_running = 1;
 static int g_menu_open = 0;
 static uint32_t g_prev_btn = 0;
@@ -45,6 +47,31 @@ static int g_need_draw = 1;
 
 static char g_apps[16][64];
 static int g_napps = 0;
+
+/* Helper: draw text with FreeType if available, else fall back to the
+   Terminus bitmap font. axterm keeps the bitmap path; axpanel uses TTF. */
+static void panel_text(struct axgui_fb *fb, const char *s, int x, int y,
+                       uint32_t fg, uint32_t bg)
+{
+    if (g_font)
+        ft_font_draw_text(g_font, fb, s, x, y, fg, bg);
+    else
+        axgui_text(fb, s, x, y, fg, bg);
+}
+
+static int panel_text_width(const char *s)
+{
+    if (g_font)
+        return ft_font_text_width(g_font, s);
+    return (int)ax_utf8_width(s) * FONT_WIDTH;
+}
+
+static int panel_line_height(void)
+{
+    if (g_font)
+        return ft_font_line_height(g_font);
+    return FONT_HEIGHT;
+}
 
 static void scan_apps(void)
 {
@@ -74,7 +101,7 @@ static void scan_apps(void)
 static int menu_height(void)
 {
     int rows = 5 + g_napps;
-    return MENU_TOP + 8 + rows * FONT_HEIGHT + 4;
+    return MENU_TOP + 8 + rows * panel_line_height() + 4;
 }
 
 /* Spawn a terminal as the session user (from /var/run/gui-session
@@ -203,37 +230,37 @@ static void panel_paint(void)
         return;
     axgui_fill(&g_fb, 0, 0, (int)g_fb.w, PANEL_H, P_BAR);
     axgui_fill(&g_fb, 4, 3, 92, 18, g_menu_open ? P_ACCENT : P_TITLE);
-    axgui_text(&g_fb, "axiome", 12, 4, P_FG, g_menu_open ? P_ACCENT : P_TITLE);
+    panel_text(&g_fb, "axiome", 12, 4, P_FG, g_menu_open ? P_ACCENT : P_TITLE);
     if (now < 0) now = 0;
     ss = (int)((now % 60 + 60) % 60);
     mm = (int)(((now / 60) % 60 + 60) % 60);
     hh = (int)(((now / 3600) % 24 + 24) % 24);
     snprintf(clock, sizeof(clock), "%02d:%02d:%02d UTC", hh, mm, ss);
-    axgui_text(&g_fb, clock,
-               (int)g_fb.w / 2 - axgui_text_width(clock) / 2, 4, P_FG, P_BAR);
+    panel_text(&g_fb, clock,
+               (int)g_fb.w / 2 - panel_text_width(clock) / 2, 4, P_FG, P_BAR);
     axgui_fill(&g_fb, (int)g_fb.w - 120, 3, 56, 18, P_TITLE);
-    axgui_text(&g_fb, "+Term", (int)g_fb.w - 112, 4, P_FG, P_TITLE);
+    panel_text(&g_fb, "+Term", (int)g_fb.w - 112, 4, P_FG, P_TITLE);
 
     if (g_menu_open && (int)g_fb.h > PANEL_H)
     {
         int mh = (int)g_fb.h - MENU_TOP;
         axgui_fill(&g_fb, MENU_X, MENU_TOP, MENU_W, mh, P_MENU);
         axgui_rect(&g_fb, MENU_X, MENU_TOP, MENU_W, mh, P_ACCENT);
-        axgui_text(&g_fb, "+ New terminal", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+        panel_text(&g_fb, "+ New terminal", 12, MENU_TOP + 4 + row++ * panel_line_height(),
                    P_PROMPT, P_MENU);
-        axgui_text(&g_fb, "= System info", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+        panel_text(&g_fb, "= System info", 12, MENU_TOP + 4 + row++ * panel_line_height(),
                    P_FG, P_MENU);
-        axgui_text(&g_fb, "R Restart", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+        panel_text(&g_fb, "R Restart", 12, MENU_TOP + 4 + row++ * panel_line_height(),
                    P_PROMPT, P_MENU);
-        axgui_text(&g_fb, "P Power off", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+        panel_text(&g_fb, "P Power off", 12, MENU_TOP + 4 + row++ * panel_line_height(),
                    P_CLOSE, P_MENU);
-        axgui_text(&g_fb, "L Log out", 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+        panel_text(&g_fb, "L Log out", 12, MENU_TOP + 4 + row++ * panel_line_height(),
                    P_PROMPT, P_MENU);
         for (i = 0; i < g_napps; i++)
         {
             char entry[80];
             snprintf(entry, sizeof(entry), "  %s", g_apps[i]);
-            axgui_text(&g_fb, entry, 12, MENU_TOP + 4 + row++ * FONT_HEIGHT,
+            panel_text(&g_fb, entry, 12, MENU_TOP + 4 + row++ * panel_line_height(),
                        P_FG, P_MENU);
         }
     }
@@ -277,7 +304,8 @@ static void panel_click(int x, int y)
     }
     if (g_menu_open && x >= MENU_X && x < MENU_X + MENU_W)
     {
-        int idx = (y - MENU_TOP - 4) / FONT_HEIGHT;
+        int lh = panel_line_height();
+        int idx = (y - MENU_TOP - 4) / lh;
         int row = 0;
         if (idx == row++)
         {
@@ -417,6 +445,13 @@ int main(int argc, char **argv)
     axw_surface_set_panel(g_surf);
     g_surf_id = axw_surface_id(g_surf);
 
+    /* Load the FreeType UI font; fall back to bitmap if unavailable. */
+    g_font = ft_font_load("/System/Fonts/DejaVuSans.ttf", 16);
+    if (!g_font)
+        printf("axpanel: FreeType font load failed, using bitmap fallback\n");
+    else
+        printf("axpanel: FreeType font loaded\n");
+
     scan_apps();
     printf("axpanel: panel surface %u registered\n", g_surf_id);
 
@@ -435,6 +470,8 @@ int main(int argc, char **argv)
         axgui_sleep_us(4000);
     }
 
+    if (g_font)
+        ft_font_free(g_font);
     if (g_surf)
         axw_surface_destroy(g_surf);
     if (g_buf)

@@ -143,7 +143,8 @@ DEPLOY_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(DEPLOY_ELF_PROGS)))
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
-	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel
+	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
+	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 LIBC_CFLAGS := $(USER_BASE_CFLAGS)
@@ -198,14 +199,19 @@ LIB_ALUMINIUM_SL := userspace/libaluminium.sl
 
 LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
 
-AXMU_SRCS := userspace/axmui/axmui.c
-AXMU_OBJS := $(patsubst userspace/axmui/%.c, $(BUILD_DIR)/axmui/%.o, $(AXMU_SRCS))
+AXMUI_SRCS := userspace/axmui/axmui.c
+AXMUI_OBJS := $(patsubst userspace/axmui/%.c, $(BUILD_DIR)/axmui/%.o, $(AXMUI_SRCS))
+FT_FONT_OBJ := $(BUILD_DIR)/axmui/ft_font.o
+AXMU_OBJS := $(AXMUI_OBJS) $(FT_FONT_OBJ)
 AXMU_SL := userspace/axmui.sl
+
+FT_CFLAGS := $(USER_BASE_CFLAGS) -DFT_CONFIG_MODULES_H=\"<freetype/config/ftmodule.h>\" -I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
-	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel
+	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
+	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
@@ -223,14 +229,18 @@ $(LIB_AXW_OBJ): userspace/libaxw/axw-client.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -I userspace/libaxw -c $< -o $@
 
-$(AXMU_OBJS): $(BUILD_DIR)/axmui/%.o: userspace/axmui/%.c $(USER_HEADERS)
+$(AXMUI_OBJS): $(BUILD_DIR)/axmui/%.o: userspace/axmui/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(AXMU_SL): $(AXMU_OBJS) userspace/axmui.ld
+$(BUILD_DIR)/axmui/ft_font.o: userspace/ft_font.c $(USER_HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(FT_CFLAGS) -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
+
+$(AXMU_SL): $(AXMU_OBJS) userspace/axmui.ld $(LIB_FREETYPE_SL)
 	@mkdir -p $(@D)
 	$(LD) -shared -T userspace/axmui.ld --hash-style=sysv \
-		-soname axmui.sl -z max-page-size=0x1000 -o $@ $(AXMU_OBJS)
+		-soname axmui.sl -z max-page-size=0x1000 -o $@ $(AXMU_OBJS) $(LIB_FREETYPE_SL)
 
 $(LIBC_SL): $(LIBC_OBJS) userspace/libc.ld
 	@mkdir -p $(@D)
@@ -276,12 +286,15 @@ FREETYPE_CFLAGS := $(LIBC_CFLAGS) -DFT2_BUILD_LIBRARY \
 
 FREETYPE_SRCS := \
 	ports/freetype/src/base/ftbase.c \
+	ports/freetype/src/base/ftbitmap.c \
 	ports/freetype/src/base/ftdebug.c \
 	ports/freetype/src/base/ftinit.c \
 	ports/freetype/src/base/ftglyph.c \
+	ports/freetype/src/base/ftmm.c \
 	ports/freetype/src/base/ftsystem.c \
+	ports/freetype/src/autofit/autofit.c \
 	ports/freetype/src/raster/raster.c \
-	ports/freetype/src/smooth/ftgrays.c \
+	ports/freetype/src/smooth/smooth.c \
 	ports/freetype/src/sfnt/sfnt.c \
 	ports/freetype/src/truetype/truetype.c
 FREETYPE_OBJS := $(patsubst ports/freetype/%.c,$(BUILD_DIR)/freetype/%.o,$(FREETYPE_SRCS))
@@ -302,7 +315,7 @@ $(LIB_FREETYPE_SL): $(FREETYPE_OBJS) userspace/libfreetype.ld
 # All shared libraries are passed to the linker, but --as-needed keeps
 # DT_NEEDED limited to the ones the program actually consumes (symbols it
 # references or that its needed libraries require).
-userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_AXW_OBJ)
+userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
