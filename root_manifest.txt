@@ -142,6 +142,7 @@ Binaries/truncate            0755  0  0  f  bin:userspace/truncate.elf
 Libraries/libc.sl    0755  0  0  f  bin:userspace/libc.sl
 Libraries/libaluminium.sl  0755  0  0  f  bin:userspace/libaluminium.sl
 Libraries/axmui.sl  0755  0  0  f  bin:userspace/axmui.sl
+Libraries/libfreetype.sl  0755  0  0  f  bin:userspace/libfreetype.sl
 
 # Font resources for Unicode rendering (FreeType + bitmap fallback).
 # DejaVuSansMono is the terminal (monospace) font; DejaVuSans/Roboto are

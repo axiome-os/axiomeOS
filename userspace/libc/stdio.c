@@ -1105,3 +1105,17 @@ void clearerr(FILE *stream)
         stream->err = 0;
     }
 }
+
+long ftell(FILE *stream)
+{
+    (void)stream;
+    return -1;
+}
+
+int fseek(FILE *stream, long offset, int whence)
+{
+    (void)stream;
+    (void)offset;
+    (void)whence;
+    return -1;
+}
