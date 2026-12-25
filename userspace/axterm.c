@@ -48,7 +48,7 @@
 #define TERM_COL_DEFAULT    255u
 
 struct term_cell {
-    char ch;
+    uint32_t ch;   /* codepoint (ASCII or a decoded UTF-8 codepoint) */
     uint8_t attr;
     uint8_t fg;
     uint8_t bg;
@@ -74,6 +74,12 @@ struct term_state {
     int scroll_bottom;
     int dirty_first; /* first changed row since last render, -1 = none */
     int dirty_last;
+    /* Incremental UTF-8 decoder state for the text stream. A multibyte
+       sequence can be split across term_feed() calls, so the lead byte and
+       collected continuation bytes live here. */
+    uint8_t u8_need;   /* continuation bytes still expected */
+    uint32_t u8_val;   /* working accumulator */
+    int u8_got;        /* continuation bytes collected this sequence */
     struct term_cell cells[TERM_MAX_ROWS][TERM_MAX_COLS];
     struct term_cell alt[TERM_MAX_ROWS][TERM_MAX_COLS];
     int alt_saved_cx, alt_saved_cy;
@@ -227,7 +233,7 @@ static void term_line_feed(struct term_state *t)
         t->cy = t->rows - 1;
 }
 
-static void term_put(struct term_state *t, char ch)
+static void term_put(struct term_state *t, uint32_t ch)
 {
     if (t->cy < 0 || t->cy >= t->rows)
         term_clamp_cursor(t);
@@ -616,6 +622,120 @@ static void term_handle_csi(struct term_state *t, char final)
     }
 }
 
+/* Feed one byte of normal (non-escape) text. Decodes UTF-8 incrementally so
+   a multibyte sequence split across term_feed() calls still assembles into a
+   single codepoint, which is emitted via term_put(). Control characters act
+   immediately and reset the decoder. */
+static void term_feed_text_byte(struct term_state *t, uint8_t b)
+{
+    /* Control characters act immediately and reset any pending UTF-8
+       sequence. */
+    if (b < 0x20 || b == 0x7F)
+    {
+        if (b == '\b')
+        {
+            if (t->cx > 0)
+                t->cx--;
+        }
+        else if (b == '\t')
+        {
+            t->cx = (t->cx + 8) & ~7;
+            if (t->cx >= t->cols)
+            {
+                t->cx = 0;
+                term_line_feed(t);
+            }
+        }
+        else if (b == '\n')
+        {
+            t->cx = 0;
+            term_line_feed(t);
+        }
+        else if (b == '\r')
+        {
+            t->cx = 0;
+        }
+        else if (b == '\v' || b == '\f')
+        {
+            term_line_feed(t);
+        }
+        /* \a (0x07) and NUL (0x00): nothing. DEL (0x7F): ignored. */
+        t->u8_need = 0;
+        t->u8_got = 0;
+        t->u8_val = 0;
+        return;
+    }
+
+    /* Printable / high byte: UTF-8 decode. */
+    if (t->u8_need == 0)
+    {
+        if (b < 0x80)
+        {
+            term_put(t, (uint32_t)b);   /* ASCII, one cell */
+            return;
+        }
+        if (b >= 0xC2 && b <= 0xDF)
+        {
+            t->u8_need = 1;
+            t->u8_val = b & 0x1F;
+            t->u8_got = 0;
+            return;
+        }
+        if (b >= 0xE0 && b <= 0xEF)
+        {
+            t->u8_need = 2;
+            t->u8_val = b & 0x0F;
+            t->u8_got = 0;
+            return;
+        }
+        if (b >= 0xF0 && b <= 0xF4)
+        {
+            t->u8_need = 3;
+            t->u8_val = b & 0x07;
+            t->u8_got = 0;
+            return;
+        }
+        /* Invalid lead byte or stray continuation: replacement char. */
+        term_put(t, (uint32_t)'?');
+        return;
+    }
+
+    /* Inside a multibyte sequence: a continuation byte is required. */
+    if (b < 0x80 || b > 0xBF)
+    {
+        /* Incomplete/aborted sequence: replacement char, then reprocess
+           this byte as a fresh lead. */
+        term_put(t, (uint32_t)'?');
+        t->u8_need = 0;
+        t->u8_got = 0;
+        t->u8_val = 0;
+        term_feed_text_byte(t, b);
+        return;
+    }
+
+    t->u8_val = (t->u8_val << 6) | (uint32_t)(b & 0x3F);
+    t->u8_got++;
+    if (t->u8_got < t->u8_need)
+        return; /* awaiting more continuation bytes */
+
+    uint32_t cp = t->u8_val;
+    int need = t->u8_need;
+    t->u8_need = 0;
+    t->u8_got = 0;
+    t->u8_val = 0;
+    if (need == 1 && cp < 0x80)
+        cp = (uint32_t)'?';              /* overlong 2-byte */
+    else if (need == 2 && cp < 0x800)
+        cp = (uint32_t)'?';              /* overlong 3-byte */
+    else if (need == 3 && cp < 0x10000)
+        cp = (uint32_t)'?';              /* overlong 4-byte */
+    if (cp > 0x10FFFF)
+        cp = (uint32_t)'?';
+    if ((cp & 0xFFFF) >= 0xD800 && (cp & 0xFFFF) <= 0xDFFF)
+        cp = (uint32_t)'?';              /* UTF-16 surrogate */
+    term_put(t, cp);
+}
+
 static void term_feed(struct term_state *t, const char *buf, size_t len)
 {
     size_t i;
@@ -629,43 +749,13 @@ static void term_feed(struct term_state *t, const char *buf, size_t len)
             if (b == 27)
             {
                 t->esc = 1;
-            }
-            else if (b == '\a' || b == 0)
-            {
-            }
-            else if (b == '\b')
-            {
-                if (t->cx > 0)
-                    t->cx--;
-            }
-            else if (b == '\t')
-            {
-                t->cx = (t->cx + 8) & ~7;
-                if (t->cx >= t->cols)
-                {
-                    t->cx = 0;
-                    term_line_feed(t);
-                }
-            }
-            else if (b == '\n')
-            {
-                t->cx = 0;
-                term_line_feed(t);
-            }
-            else if (b == '\r')
-            {
-                t->cx = 0;
-            }
-            else if (b == '\v' || b == '\f')
-            {
-                term_line_feed(t);
-            }
-            else if (b < 32 || b == 127)
-            {
+                t->u8_need = 0;
+                t->u8_got = 0;
+                t->u8_val = 0;
             }
             else
             {
-                term_put(t, (char)b);
+                term_feed_text_byte(t, b);
             }
         }
         else if (t->esc == 1)
