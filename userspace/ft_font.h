@@ -26,12 +26,12 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
                        uint32_t cp, int baseline_y, int x, uint32_t fg,
                        uint32_t bg);
 
-/* Render UTF-8 text onto fb. Stops drawing when the cursor advances past
-   `max_width` pixels from the start x (pass -1 for no limit). Returns total
-   advance width in pixels. */
+/* Render UTF-8 text onto fb at baseline_y. Returns total advance width in
+   pixels. Text is clipped to the framebuffer clip rect (set via
+   fb->clip_on / clip_x0/x1) — no separate width limit is applied. */
 int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
-                      const char *s, int x, int y, uint32_t fg, uint32_t bg,
-                      int max_width);
+                      const char *s, int x, int baseline_y,
+                      uint32_t fg, uint32_t bg);
 
 /* Measure UTF-8 text width in pixels. */
 int ft_font_text_width(struct ft_font *font, const char *s);

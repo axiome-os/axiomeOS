@@ -233,15 +233,15 @@ int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
 }
 
 int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
-                      const char *s, int x, int y, uint32_t fg, uint32_t bg,
-                      int max_width)
+                      const char *s, int x, int baseline_y,
+                      uint32_t fg, uint32_t bg)
 {
     if (!font || !fb || !s)
         return 0;
     int cx = x;
     /* Common baseline for every glyph in this line: ascender pixels below
        the line top. This keeps capitals and descenders on one flat line. */
-    int baseline_y = y + font->face->size->metrics.ascender / 64;
+    int y = baseline_y - font->face->size->metrics.ascender / 64;
     const uint8_t *p = (const uint8_t *)s;
     const uint8_t *end = p;
     while (*end)
@@ -263,30 +263,13 @@ int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
             continue;
         }
 
-        /* Load once with bitmap: check actual ink width against max_width
-           BEFORE drawing, so an overflowing glyph is skipped entirely
-           (no truncation like "setu" instead of "setup"). */
-        FT_UInt glyph_index = FT_Get_Char_Index(font->face, cp);
-        if (!glyph_index)
-            glyph_index = FT_Get_Char_Index(font->face, '?');
         if (FT_Load_Char(font->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0)
             continue;
 
-        FT_GlyphSlot slot = font->face->glyph;
-        int adv = (int)((slot->advance.x + 32) >> 6);
-
-        /* Check ink width: does this glyph's bitmap fit within max_width?
-           Use the actual ink right edge (cx + bitmap_left + bitmap_width),
-           not the advance, so we don't skip glyphs whose ink fits even
-           when the advance is wide. Prevents truncation like "setu"
-           instead of "setup". */
-        int ink_right_edge = cx + slot->bitmap_left + (int)slot->bitmap.width;
-        if (max_width >= 0 && ink_right_edge > x + max_width)
-            break;
-
-        int drawn = ft_font_draw_loaded(font, fb, slot, baseline_y, cx, fg, bg);
+        int drawn = ft_font_draw_loaded(font, fb, font->face->glyph, baseline_y, cx,
+                                        fg, bg);
         if (drawn < 0)
-            drawn = adv;
+            drawn = font->size_px / 2;
         cx += drawn;
     }
     return cx - x;
