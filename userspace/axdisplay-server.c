@@ -7,6 +7,7 @@
 
 #include "axw-protocol.h"
 #include "axgui.h"
+#include "ft_font.h"
 #include "syscall.h"
 #include "drm/drm_ioctl.h"
 #include "signal.h"
@@ -236,6 +237,7 @@ static int g_need_render = 0;
    attached next (login windows titled "Terminal"). */
 static char g_pending_title[48];
 static long g_pending_title_pid = -1;
+static struct ft_font *g_font;   /* FreeType UI font (DejaVuSans 16px) */
 
 /* ---- spawn tracking: prevent auto-spawn storm while a process starts up ---- */
 static int g_spawn_pending = 0;     /* 1 = a spawn is in flight, awaiting attach */
@@ -1282,11 +1284,18 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
     axgui_rect(dst, cx, cy, frame_w, frame_h, D_Accent);
 
     /* Title text. */
-    axgui_text(dst, s->title, cx + 8, cy + 2, D_FG, tc);
+    if (g_font)
+        ft_font_draw_text(g_font, dst, s->title, cx + 8, cy + 2, D_FG, tc);
+    else
+        axgui_text(dst, s->title, cx + 8, cy + 2, D_FG, tc);
 
     /* Close button. */
     axgui_fill(dst, cx + (int)s->w - TITLEBAR, cy + 3, 14, 14, D_Close);
-    axgui_text(dst, "x", cx + (int)s->w - TITLEBAR + 3, cy + 1, D_FG, D_Close);
+    if (g_font)
+        ft_font_draw_text(g_font, dst, "x",
+                          cx + (int)s->w - TITLEBAR + 3, cy + 1, D_FG, D_Close);
+    else
+        axgui_text(dst, "x", cx + (int)s->w - TITLEBAR + 3, cy + 1, D_FG, D_Close);
 
     /* Content area. */
     int content_x = cx + FRAME_X;
@@ -2377,6 +2386,13 @@ int main(int argc, char **argv)
 
     uint64_t avg_us = AXGUI_TARGET_60_US;
     uint64_t frame_id = 0;
+
+    /* Load the FreeType UI font; fall back to bitmap if unavailable. */
+    g_font = ft_font_load("/System/Fonts/DejaVuSans.ttf", 16);
+    if (!g_font)
+        printf("axdisplay: FreeType font load failed, using bitmap fallback\n");
+    else
+        printf("axdisplay: FreeType font loaded\n");
 
     for (;;)
     {

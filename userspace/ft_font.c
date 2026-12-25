@@ -1,0 +1,223 @@
+/* ft_font.c — FreeType TrueType rendering for axiomeOS GUI text.
+   Used by axpanel, axdisplay-server and axmui widgets. axterm deliberately
+   stays on the 8x16 Terminus bitmap font (fixed cell grid). */
+
+#include "ft_font.h"
+#include "axgui.h"
+#include "utf8.h"
+#include <stdlib.h>
+#include <string.h>
+
+/* Blend one alpha8 coverage pixel over a 0x00RRGGBB bg pixel, writing fg
+   tinted by alpha. alpha==0 -> bg, alpha==255 -> fg. */
+static inline uint32_t ft_blend_pixel(uint32_t bg, uint32_t fg,
+                                      uint8_t alpha)
+{
+    if (alpha == 0)
+        return bg;
+    if (alpha == 255)
+        return fg;
+    uint32_t r = ((fg >> 16) & 0xFF) * alpha + ((bg >> 16) & 0xFF) * (255 - alpha);
+    uint32_t g = ((fg >> 8) & 0xFF) * alpha + ((bg >> 8) & 0xFF) * (255 - alpha);
+    uint32_t b = (fg & 0xFF) * alpha + (bg & 0xFF) * (255 - alpha);
+    return ((r / 255) << 16) | ((g / 255) << 8) | (b / 255);
+}
+
+struct ft_font {
+    FT_Library library;
+    FT_Face face;
+    int size_px;
+    int lib_owned; /* 1 if we initialized the library */
+};
+
+static FT_Library s_ft_lib;
+static int s_ft_lib_refs;
+
+/* Ensure the process-wide FreeType library is initialised. */
+static int ft_lib_ensure(void)
+{
+    if (s_ft_lib_refs > 0)
+        return 0;
+    if (FT_Init_FreeType(&s_ft_lib) != 0)
+        return -1;
+    s_ft_lib_refs = 1;
+    return 0;
+}
+
+static void ft_lib_release(void)
+{
+    if (s_ft_lib_refs > 0 && --s_ft_lib_refs == 0)
+    {
+        FT_Done_FreeType(s_ft_lib);
+        s_ft_lib = 0;
+    }
+}
+
+struct ft_font *ft_font_load(const char *path, int size_px)
+{
+    if (!path || size_px <= 0)
+        return (struct ft_font *)0;
+
+    if (ft_lib_ensure() != 0)
+        return (struct ft_font *)0;
+
+    FT_Face face = (FT_Face)0;
+    if (FT_New_Face(s_ft_lib, path, 0, &face) != 0)
+    {
+        ft_lib_release();
+        return (struct ft_font *)0;
+    }
+
+    /* size_px is in pixels at 72 dpi; one point == one pixel here. */
+    if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(size_px << 6), 72, 72) != 0)
+    {
+        FT_Done_Face(face);
+        ft_lib_release();
+        return (struct ft_font *)0;
+    }
+
+    struct ft_font *font = (struct ft_font *)calloc(1, sizeof(*font));
+    if (!font)
+    {
+        FT_Done_Face(face);
+        ft_lib_release();
+        return (struct ft_font *)0;
+    }
+
+    font->library = s_ft_lib;
+    font->face = face;
+    font->size_px = size_px;
+    font->lib_owned = 1;
+    return font;
+}
+
+void ft_font_free(struct ft_font *font)
+{
+    if (!font)
+        return;
+    if (font->face)
+        FT_Done_Face(font->face);
+    ft_lib_release();
+    free(font);
+}
+
+int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
+                       uint32_t cp, int x, int y, uint32_t fg, uint32_t bg)
+{
+    if (!font || !font->face || !fb || !fb->px)
+        return -1;
+
+    if (FT_Load_Char(font->face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0)
+        return -1;
+
+    FT_GlyphSlot slot = font->face->glyph;
+    if (slot->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY ||
+        !slot->bitmap.buffer)
+        return -1;
+
+    int bw = (int)slot->bitmap.width;
+    int bh = (int)slot->bitmap.rows;
+    int bx = (int)slot->bitmap_left;
+    int by = (int)slot->bitmap_top;
+
+    /* baseline at y; glyph top at y - by */
+    int gy0 = y - by;
+    int stride = (int)(fb->pitch / 4);
+    int clip_on = fb->clip_on;
+    int cx0 = clip_on ? fb->clip_x0 : 0;
+    int cy0 = clip_on ? fb->clip_y0 : 0;
+    int cx1 = clip_on ? fb->clip_x1 : (int)fb->w;
+    int cy1 = clip_on ? fb->clip_y1 : (int)fb->h;
+
+    for (int row = 0; row < bh; row++)
+    {
+        int py = gy0 + row;
+        if (py < cy0 || py >= cy1)
+            continue;
+        const uint8_t *src = slot->bitmap.buffer + (size_t)row * (size_t)bw;
+        for (int col = 0; col < bw; col++)
+        {
+            uint8_t alpha = src[col];
+            if (alpha == 0)
+                continue;
+            int px = x + bx + col;
+            if (px < cx0 || px >= cx1)
+                continue;
+            uint32_t *dst = &fb->px[(size_t)py * (size_t)stride + (size_t)px];
+            *dst = ft_blend_pixel(*dst, fg, alpha);
+        }
+    }
+
+    return (int)(slot->advance.x >> 6);
+}
+
+int ft_font_draw_text(struct ft_font *font, struct axgui_fb *fb,
+                      const char *s, int x, int y, uint32_t fg, uint32_t bg)
+{
+    if (!font || !fb || !s)
+        return 0;
+    int cx = x;
+    const uint8_t *p = (const uint8_t *)s;
+    const uint8_t *end = p;
+    while (*end)
+        end++;
+    while (p < end)
+    {
+        const uint8_t *q = p;
+        uint32_t cp = ax_utf8_next(&p, end);
+        if (p == q)
+        {
+            p = q + 1;
+            cp = (uint32_t)'?';
+        }
+        if (cp == '\n')
+        {
+            cx = x;
+            y += ft_font_line_height(font);
+            continue;
+        }
+        int adv = ft_font_draw_glyph(font, fb, cp, cx, y, fg, bg);
+        if (adv < 0)
+            adv = font->size_px / 2;
+        cx += adv;
+    }
+    return cx - x;
+}
+
+int ft_font_text_width(struct ft_font *font, const char *s)
+{
+    if (!font || !s)
+        return 0;
+    int total = 0;
+    const uint8_t *p = (const uint8_t *)s;
+    const uint8_t *end = p;
+    while (*end)
+        end++;
+    while (p < end)
+    {
+        const uint8_t *q = p;
+        uint32_t cp = ax_utf8_next(&p, end);
+        if (p == q)
+        {
+            p = q + 1;
+            cp = (uint32_t)'?';
+        }
+        if (cp == '\n')
+            continue;
+        FT_UInt glyph_index = FT_Get_Char_Index(font->face, cp);
+        if (!glyph_index)
+            glyph_index = FT_Get_Char_Index(font->face, '?');
+        if (FT_Load_Glyph(font->face, glyph_index, FT_LOAD_NO_BITMAP) != 0)
+            total += font->size_px / 2;
+        else
+            total += (int)(font->face->glyph->advance.x >> 6);
+    }
+    return total;
+}
+
+int ft_font_line_height(struct ft_font *font)
+{
+    if (!font || !font->face)
+        return font ? font->size_px : 16;
+    return (int)(font->face->size->metrics.height >> 6);
+}

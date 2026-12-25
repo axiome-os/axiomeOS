@@ -6,6 +6,7 @@
  * axmui.h and exported from the module.
  */
 #include "axmui.h"
+#include "ft_font.h"
 #include <time.h>
 
 /* caps helpers (GUI asks hdr for gfx caps) */
@@ -18,6 +19,16 @@ static inline int axmui_has_cap(axmui_window_t *win, uint64_t cap)
 {
     (void)win; (void)cap;
     return 0;
+}
+
+/* FreeType UI font for axmui widgets (DejaVuSans 16px). Loaded lazily on
+   first text render; axterm stays on the bitmap font. */
+static struct ft_font *axmui_font = 0;
+
+static void axmui_font_ensure(void)
+{
+    if (!axmui_font)
+        axmui_font = ft_font_load("/System/Fonts/DejaVuSans.ttf", 16);
 }
 static inline const char *axmui_detail_mode(axmui_window_t *win)
 {
@@ -1009,11 +1020,16 @@ static void axmui_render_text(struct axgui_fb *fb, axmui_view_t *node){
     int ty = node->abs_y + node->style.padding[0];
     /* text align */
     int content_w = node->w - node->style.padding[1]-node->style.padding[3];
-    int tw = (int)strlen(node->text)*FONT_WIDTH;
+    axmui_font_ensure();
+    int tw = axmui_font ? ft_font_text_width(axmui_font, node->text)
+                        : (int)ax_utf8_width(node->text) * FONT_WIDTH;
     if(node->style.text_align==AXMUI_TEXT_CENTER) tx = node->abs_x + (content_w - tw)/2 + node->style.padding[3];
     else if(node->style.text_align==AXMUI_TEXT_RIGHT) tx = node->abs_x + content_w - tw + node->style.padding[3];
     uint32_t bg = axmui_effective_bg(node);
-    axgui_text(fb, node->text, tx, ty, node->style.fg, bg);
+    if(axmui_font)
+        ft_font_draw_text(axmui_font, fb, node->text, tx, ty, node->style.fg, bg);
+    else
+        axgui_text(fb, node->text, tx, ty, node->style.fg, bg);
 }
 
 static void axmui_render_node(struct axgui_fb *fb, axmui_view_t *node){
@@ -1023,7 +1039,11 @@ static void axmui_render_node(struct axgui_fb *fb, axmui_view_t *node){
         int ty=node->abs_y;
         uint32_t fg=node->parent? node->parent->style.fg : 0xD8DEE9u;
         uint32_t bg=axmui_effective_bg(node->parent);
-        axgui_text(fb, node->text, tx, ty, fg, bg);
+        axmui_font_ensure();
+        if(axmui_font)
+            ft_font_draw_text(axmui_font, fb, node->text, tx, ty, fg, bg);
+        else
+            axgui_text(fb, node->text, tx, ty, fg, bg);
         return;
     }
     int x=node->abs_x;
@@ -1111,24 +1131,43 @@ static void axmui_render_node(struct axgui_fb *fb, axmui_view_t *node){
                 if(disp[0]){
                     int pad_l=node->style.padding[3], pad_t=node->style.padding[0];
                     int content_w=w - node->style.padding[1]-pad_l;
-                    int tw=(int)strlen(disp)*FONT_WIDTH;
+                    axmui_font_ensure();
+                    int tw = axmui_font ? ft_font_text_width(axmui_font, disp)
+                                        : (int)ax_utf8_width(disp) * FONT_WIDTH;
+                    int lh = axmui_font ? ft_font_line_height(axmui_font) : FONT_HEIGHT;
                     int tx=x+pad_l, ty=y+pad_t;
                     if(axmui_str_case_eq(node->tag,"button")){
                         tx = x + (w - tw)/2;
-                        ty = y + (h - FONT_HEIGHT)/2;
+                        ty = y + (h - lh)/2;
                     }
                     uint32_t tbg = axmui_effective_bg(node);
                     uint32_t tfg = node->style.fg;
                     if(axmui_str_case_eq(node->tag,"input") && node->value[0]==0 && node->placeholder[0]){
                         tfg=0x6B7280u;
                     }
-                    axgui_text(fb, disp, tx, ty, tfg, tbg);
+                    if(axmui_font)
+                        ft_font_draw_text(axmui_font, fb, disp, tx, ty, tfg, tbg);
+                    else
+                        axgui_text(fb, disp, tx, ty, tfg, tbg);
                     if(node->focused && axmui_str_case_eq(node->tag,"input")){
                         int cur = node->value[0] ? node->cursor : 0;
                         if(cur<0) cur=0;
-                        if(cur>(int)strlen(node->value)) cur=(int)strlen(node->value);
-                        int cx = tx + cur*FONT_WIDTH;
-                        if(cx+2 < x+w) axmui_fill_rect(fb, cx, ty, 2, FONT_HEIGHT, node->style.fg);
+                        int cur_chars = (int)ax_utf8_width(node->value);
+                        if(cur>cur_chars) cur=cur_chars;
+                        /* Measure width of first `cur` codepoints by
+                           temporarily truncating the string. */
+                        char tmp[256];
+                        size_t tl = strlen(node->value);
+                        if((size_t)cur < tl){
+                            size_t bp = 0, cc = 0;
+                            const uint8_t *p=(const uint8_t*)node->value;
+                            while(cc < (size_t)cur && *p){ bp++; p++; cc++; }
+                            memcpy(tmp, node->value, bp); tmp[bp]=0;
+                            int cw = axmui_font ? ft_font_text_width(axmui_font, tmp)
+                                                : (int)bp * FONT_WIDTH;
+                            int cx = tx + cw;
+                            if(cx+2 < x+w) axmui_fill_rect(fb, cx, ty, 2, lh, node->style.fg);
+                        }
                     }
                 }
             } else {
