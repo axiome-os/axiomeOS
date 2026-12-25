@@ -19,10 +19,12 @@ struct ft_font *ft_font_load(const char *path, int size_px);
 /* Release a font. */
 void ft_font_free(struct ft_font *font);
 
-/* Render one codepoint's alpha8 glyph onto fb at (x, y), blending fg/bg
-   by coverage. Returns glyph advance in pixels, or -1 on failure. */
+/* Render one codepoint's alpha8 glyph onto fb. baseline_y is the shared
+   baseline for the text line (all glyphs align to it). x is the left
+   bearing origin. Returns glyph advance in pixels, or -1 on failure. */
 int ft_font_draw_glyph(struct ft_font *font, struct axgui_fb *fb,
-                       uint32_t cp, int x, int y, uint32_t fg, uint32_t bg);
+                       uint32_t cp, int baseline_y, int x, uint32_t fg,
+                       uint32_t bg);
 
 /* Render UTF-8 text onto fb. Stops drawing when the cursor advances past
    `max_width` pixels from the start x (pass -1 for no limit). Returns total
