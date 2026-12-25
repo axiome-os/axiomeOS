@@ -1027,7 +1027,8 @@ static void axmui_render_text(struct axgui_fb *fb, axmui_view_t *node){
     else if(node->style.text_align==AXMUI_TEXT_RIGHT) tx = node->abs_x + content_w - tw + node->style.padding[3];
     uint32_t bg = axmui_effective_bg(node);
     if(axmui_font)
-        ft_font_draw_text(axmui_font, fb, node->text, tx, ty, node->style.fg, bg);
+        ft_font_draw_text(axmui_font, fb, node->text, tx, ty, node->style.fg, bg,
+                          content_w);
     else
         axgui_text(fb, node->text, tx, ty, node->style.fg, bg);
 }
@@ -1041,7 +1042,8 @@ static void axmui_render_node(struct axgui_fb *fb, axmui_view_t *node){
         uint32_t bg=axmui_effective_bg(node->parent);
         axmui_font_ensure();
         if(axmui_font)
-            ft_font_draw_text(axmui_font, fb, node->text, tx, ty, fg, bg);
+            ft_font_draw_text(axmui_font, fb, node->text, tx, ty, fg, bg,
+                              node->w);
         else
             axgui_text(fb, node->text, tx, ty, fg, bg);
         return;
@@ -1146,7 +1148,8 @@ static void axmui_render_node(struct axgui_fb *fb, axmui_view_t *node){
                         tfg=0x6B7280u;
                     }
                     if(axmui_font)
-                        ft_font_draw_text(axmui_font, fb, disp, tx, ty, tfg, tbg);
+                        ft_font_draw_text(axmui_font, fb, disp, tx, ty, tfg, tbg,
+                                          content_w);
                     else
                         axgui_text(fb, disp, tx, ty, tfg, tbg);
                     if(node->focused && axmui_str_case_eq(node->tag,"input")){

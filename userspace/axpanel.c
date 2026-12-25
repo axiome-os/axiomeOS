@@ -49,12 +49,13 @@ static char g_apps[16][64];
 static int g_napps = 0;
 
 /* Helper: draw text with FreeType if available, else fall back to the
-   Terminus bitmap font. axterm keeps the bitmap path; axpanel uses TTF. */
+   Terminus bitmap font. axterm keeps the bitmap path; axpanel uses TTF.
+   `max_width` limits horizontal extent (-1 = no limit). */
 static void panel_text(struct axgui_fb *fb, const char *s, int x, int y,
-                       uint32_t fg, uint32_t bg)
+                       uint32_t fg, uint32_t bg, int max_width)
 {
     if (g_font)
-        ft_font_draw_text(g_font, fb, s, x, y, fg, bg);
+        ft_font_draw_text(g_font, fb, s, x, y, fg, bg, max_width);
     else
         axgui_text(fb, s, x, y, fg, bg);
 }
@@ -230,38 +231,41 @@ static void panel_paint(void)
         return;
     axgui_fill(&g_fb, 0, 0, (int)g_fb.w, PANEL_H, P_BAR);
     axgui_fill(&g_fb, 4, 3, 92, 18, g_menu_open ? P_ACCENT : P_TITLE);
-    panel_text(&g_fb, "axiome", 12, 4, P_FG, g_menu_open ? P_ACCENT : P_TITLE);
+    panel_text(&g_fb, "axiome", 12, 4, P_FG, g_menu_open ? P_ACCENT : P_TITLE,
+               (int)g_fb.w - 12);
     if (now < 0) now = 0;
     ss = (int)((now % 60 + 60) % 60);
     mm = (int)(((now / 60) % 60 + 60) % 60);
     hh = (int)(((now / 3600) % 24 + 24) % 24);
     snprintf(clock, sizeof(clock), "%02d:%02d:%02d UTC", hh, mm, ss);
     panel_text(&g_fb, clock,
-               (int)g_fb.w / 2 - panel_text_width(clock) / 2, 4, P_FG, P_BAR);
+               (int)g_fb.w / 2 - panel_text_width(clock) / 2, 4, P_FG, P_BAR,
+               panel_text_width(clock));
     axgui_fill(&g_fb, (int)g_fb.w - 120, 3, 56, 18, P_TITLE);
-    panel_text(&g_fb, "+Term", (int)g_fb.w - 112, 4, P_FG, P_TITLE);
+    panel_text(&g_fb, "+Term", (int)g_fb.w - 112, 4, P_FG, P_TITLE, 104);
 
     if (g_menu_open && (int)g_fb.h > PANEL_H)
     {
         int mh = (int)g_fb.h - MENU_TOP;
         axgui_fill(&g_fb, MENU_X, MENU_TOP, MENU_W, mh, P_MENU);
         axgui_rect(&g_fb, MENU_X, MENU_TOP, MENU_W, mh, P_ACCENT);
+        int menu_max = MENU_W - 4 - 12;
         panel_text(&g_fb, "+ New terminal", 12, MENU_TOP + 4 + row++ * panel_line_height(),
-                   P_PROMPT, P_MENU);
+                   P_PROMPT, P_MENU, menu_max);
         panel_text(&g_fb, "= System info", 12, MENU_TOP + 4 + row++ * panel_line_height(),
-                   P_FG, P_MENU);
+                   P_FG, P_MENU, menu_max);
         panel_text(&g_fb, "R Restart", 12, MENU_TOP + 4 + row++ * panel_line_height(),
-                   P_PROMPT, P_MENU);
+                   P_PROMPT, P_MENU, menu_max);
         panel_text(&g_fb, "P Power off", 12, MENU_TOP + 4 + row++ * panel_line_height(),
-                   P_CLOSE, P_MENU);
+                   P_CLOSE, P_MENU, menu_max);
         panel_text(&g_fb, "L Log out", 12, MENU_TOP + 4 + row++ * panel_line_height(),
-                   P_PROMPT, P_MENU);
+                   P_PROMPT, P_MENU, menu_max);
         for (i = 0; i < g_napps; i++)
         {
             char entry[80];
             snprintf(entry, sizeof(entry), "  %s", g_apps[i]);
             panel_text(&g_fb, entry, 12, MENU_TOP + 4 + row++ * panel_line_height(),
-                       P_FG, P_MENU);
+                       P_FG, P_MENU, menu_max);
         }
     }
 }

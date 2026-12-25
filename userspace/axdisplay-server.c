@@ -1285,7 +1285,8 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
 
     /* Title text. */
     if (g_font)
-        ft_font_draw_text(g_font, dst, s->title, cx + 8, cy + 2, D_FG, tc);
+        ft_font_draw_text(g_font, dst, s->title, cx + 8, cy + 2, D_FG, tc,
+                          (int)s->w - 16); /* leave room for close button */
     else
         axgui_text(dst, s->title, cx + 8, cy + 2, D_FG, tc);
 
@@ -1293,7 +1294,8 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
     axgui_fill(dst, cx + (int)s->w - TITLEBAR, cy + 3, 14, 14, D_Close);
     if (g_font)
         ft_font_draw_text(g_font, dst, "x",
-                          cx + (int)s->w - TITLEBAR + 3, cy + 1, D_FG, D_Close);
+                          cx + (int)s->w - TITLEBAR + 3, cy + 1, D_FG, D_Close,
+                          8);
     else
         axgui_text(dst, "x", cx + (int)s->w - TITLEBAR + 3, cy + 1, D_FG, D_Close);
 
