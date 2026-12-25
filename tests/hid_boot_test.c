@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "keyboard.h"
+#include "mouse.h"
 #include "tty.h"
 #include "input_abi.h"
 
@@ -38,6 +39,16 @@ void input_push_key(uint32_t code, uint32_t flags, uint32_t mods)
 int input_gui_grabbed(void)
 {
     return 0;
+}
+
+/* Host stub for the PS/2 + HID mouse path (kernel/mouse.c): the HID layer
+   may route boot-protocol mouse reports here; the HID boot test only
+   exercises the keyboard path, so this is a no-op. */
+void mouse_submit_event(int dx, int dy, uint8_t buttons)
+{
+    (void)dx;
+    (void)dy;
+    (void)buttons;
 }
 
 static void reset_emit(void)

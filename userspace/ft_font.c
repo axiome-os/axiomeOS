@@ -171,7 +171,7 @@ static int ft_font_draw_loaded(struct ft_font *font, struct axgui_fb *fb,
                                FT_GlyphSlot slot, int y_top, int x,
                                uint32_t fg, uint32_t bg)
 {
-    (void)font; (void)bg;   /* existing pixel serves as background via blend */
+    (void)bg;   /* existing pixel serves as background via blend */
     if (!slot || !fb || !fb->px)
         return -1;
 
@@ -184,10 +184,13 @@ static int ft_font_draw_loaded(struct ft_font *font, struct axgui_fb *fb,
     int bx = (int)slot->bitmap_left;
     int by = (int)slot->bitmap_top;
 
-    /* Top-aligned: every glyph's top row is at y_top, matching bitmap-font
-       behaviour. Different glyphs have different baselines, but all start
-       at the same y so text is at the expected vertical position. */
-    int gy0 = y_top;
+    /* Compute baseline from the top of the line box using the font's
+       ascender, then offset upward by this glyph's bitmap_top (by).
+       This keeps capitals and descenders on one flat baseline across
+       different glyph shapes. */
+    int ascender = (int)(font->face->size->metrics.ascender >> 6);
+    int baseline = y_top + ascender;
+    int gy0 = baseline - by;
     int stride = (int)(fb->pitch / 4);
     int clip_on = fb->clip_on;
     int cx0 = clip_on ? fb->clip_x0 : 0;
@@ -299,7 +302,7 @@ int ft_font_text_width(struct ft_font *font, const char *s)
         if (FT_Load_Glyph(font->face, glyph_index, FT_LOAD_NO_BITMAP) != 0)
             total += font->size_px / 2;
         else
-            total += (int)(font->face->glyph->advance.x >> 6);
+            total += (int)((font->face->glyph->advance.x + 32) >> 6);
     }
     return total;
 }
