@@ -210,6 +210,7 @@ LIB_ALUMINIUM_OBJS := \
 	$(BUILD_DIR)/libaluminium_ext.o \
 	$(BUILD_DIR)/libaluminium_software.o
 LIB_ALUMINIUM_SL := userspace/libaluminium.sl
+LIB_FREETYPE_SL := userspace/libfreetype.sl
 
 LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
 
@@ -344,8 +345,6 @@ FREETYPE_SRCS := \
 	ports/freetype/src/sfnt/sfnt.c \
 	ports/freetype/src/truetype/truetype.c
 FREETYPE_OBJS := $(patsubst ports/freetype/%.c,$(BUILD_DIR)/freetype/%.o,$(FREETYPE_SRCS))
-
-LIB_FREETYPE_SL := userspace/libfreetype.sl
 
 $(FREETYPE_OBJS): $(BUILD_DIR)/freetype/%.o: ports/freetype/%.c
 	@mkdir -p $(@D)
