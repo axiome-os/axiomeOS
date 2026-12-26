@@ -13,13 +13,9 @@ Enter the shell from the repo root before building, running, or debugging:
 nix develop
 ```
 
-`flake.nix` is the supported environment. It provides:
-
-- the `x86_64-elf` cross GCC, G++, binutils, and assembler (`pkgsCross.x86_64-embedded`)
-- QEMU, GDB, GNU Make, Python 3, mtools, xorriso
-- gnu-efi, exported as `EFI_PREFIX`
-- an `objcopy` that can emit PE32+ EFI images, exported as `OBJCOPY`
-- OVMF firmware, exported as `OVMF_FD`
+`flake.nix` is the supported environment. It provides QEMU, GDB, GNU Make,
+Python 3, mtools, xorriso, gnu-efi (as `EFI_PREFIX`), a PE-capable objcopy
+(as `OBJCOPY`), and OVMF firmware (as `OVMF_FD`).
 
 Supported Nix systems: `x86_64-linux` and `x86_64-darwin` (Intel Macs). Darwin
 uses `nixpkgs-26.05-darwin` because newer nixpkgs dropped `x86_64-darwin`.
@@ -50,6 +46,17 @@ All of these assume `nix develop` is already active.
 | Host unit tests | `make test` |
 | Drop objects, keep `build/` | `make clean` |
 | Delete `build/` | `make distclean` |
+| Build the hosted `x86_64-elf+sysroot` cross toolchain | `make toolchain` |
+
+`make toolchain` runs `toolchain/build-axiome-gcc.sh`, which builds a hosted
+cross GCC targeting axiomeOS (`x86_64-elf` with `--with-sysroot`, installed at
+`$HOME/opt/axiome`).  This is now the **default** toolchain: plain `make`
+builds userspace like a normal hosted system (plain `#include <...>`, `-lc`
+finds `sysroot/usr/lib/libc.a`, crt0/crti/crtn added by the driver via the
+specs file) instead of `-ffreestanding -nostdlib -nostartfiles`.
+
+The freestanding `$HOME/opt/cross` toolchain remains available via
+`make CROSS_PREFIX=$HOME/opt/cross/bin CROSS_TRIPLE=x86_64-elf`.
 
 `make disk.img` rewrites only the partitions whose inputs changed and keeps
 the rest of `build/disk.img` (including runtime state such as a first-boot

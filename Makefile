@@ -12,7 +12,7 @@ PYTHON       ?= python3
 HOSTCC       ?= cc
 HOSTCXX      ?= c++
 CROSS_TRIPLE ?= x86_64-elf
-CROSS_PREFIX ?= $(HOME)/opt/cross/bin
+CROSS_PREFIX ?= $(HOME)/opt/axiome/bin
 # OVMF_FD is exported by the nix dev shell (flake.nix).
 OVMF         ?= $(if $(OVMF_FD),$(OVMF_FD),/usr/share/ovmf/OVMF.fd)
 SUDO         ?= sudo
@@ -32,7 +32,14 @@ ifeq ($(shell command -v $(CROSS_TRIPLE)-gcc 2>/dev/null),)
 CROSS_BIN := $(CROSS_PREFIX)/
 endif
 
-# Cross-compiler for building kernel + userspace (freestanding axiome ELFs).
+# Cross-compiler for building kernel + userspace (hosted axiome ELFs).
+#
+# Defaults to the hosted x86_64-elf+sysroot toolchain installed by
+# `make toolchain` ($HOME/opt/axiome/bin), so plain `make` builds userspace
+# like a normal hosted system (-lc finds sysroot/usr/lib/libc.a, crt0/crti/
+# crtn added by the driver via the specs file).  The freestanding toolchain
+# at $HOME/opt/cross/bin remains available via
+#   make CROSS_PREFIX=$HOME/opt/cross/bin
 #
 # Do NOT use ?= for these: make predefines CC=cc, CXX=g++, AS=as, LD=ld and
 # nix's stdenv exports CC/CXX/AS/LD too, so ?= silently kept the host tools
@@ -104,7 +111,7 @@ DISK_PATH := $(BUILD_DIR)/disk.img
 # of them changes (a userspace .elf or a .kxt), the ROOT partition rebuilds.
 MANIFEST_BINS := $(shell sed -n 's/.*[[:space:]]bin:\([^[:space:]]*\).*/\1/p' root_manifest.txt)
 
-.PHONY: all kernel bootloader userspace deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage installer preconfig
+.PHONY: all kernel bootloader userspace toolchain deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage installer preconfig
 
 all: iso
 
@@ -114,6 +121,13 @@ BOOTLOADER_EFI := $(BUILD_DIR)/bootloader/BOOTX64.EFI
 kernel: $(KERNEL_ELF)
 
 bootloader: $(BOOTLOADER_EFI)
+
+# Build the x86_64-axiome cross toolchain (binutils + GCC with sysroot +
+# axiome libc headers + static libc). Installs into $HOME/opt/cross beside
+# the existing x86_64-elf freestanding toolchain.  Use with
+#   make CROSS_TRIPLE=x86_64-axiome userspace
+toolchain:
+	bash toolchain/build-axiome-gcc.sh
 
 deploy: $(BUILD_DIR)/deploy/aximage $(BUILD_DIR)/deploy/axupdate \
 	$(BUILD_DIR)/deploy/axdeploy $(BUILD_DIR)/deploy/axinstaller
@@ -214,7 +228,39 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
+# When userspace is built with the hosted x86_64-elf+sysroot toolchain
+# ($HOME/opt/axiome, installed by `make toolchain`), compile like a normal
+# hosted system: plain #include <...>, the gcc driver adds crt0/crti/crtn and
+# -lc (the static sysroot libc.a), and segments load at USERSPACE_BASE
+# (0x10000000000).  No -ffreestanding/-nostdlib/-nostartfiles/-fpie required.
+ifeq ($(findstring axiome,$(CROSS_PREFIX)),axiome)
+AXIOME_HOSTED := 1
+AXIOME_SPEC := $(patsubst %/bin,%,$(CROSS_PREFIX))/specs/axiome.specs
+USER_BASE_CFLAGS := -mcmodel=large -mno-red-zone -fno-builtin -fno-stack-protector \
+	-O2 -g -pipe -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
+	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
+	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
+USER_CFLAGS := $(USER_BASE_CFLAGS)
+LIBC_CFLAGS := $(USER_BASE_CFLAGS)
+# Link through the gcc driver so the specs file adds crt0/crti/crtn, -lc and
+# -T userspace/link.ld automatically.
+USER_LD := $(CC) -specs=$(AXIOME_SPEC)
+# Static sysroot libraries for GUI programs (libaxmui, libaluminium, libaxw,
+# libfreetype).  Linked into every hosted binary; the linker discards unused
+# members.  --start-group/--end-group handles freetype's internal circular
+# module references.
+AXIOME_HOSTED_LIBS := -Wl,--start-group -laxmui -laluminium -laxw -lfreetype -Wl,--end-group
+else
+USER_LD := $(LD)
+endif
+
+ifeq ($(AXIOME_HOSTED),1)
+# Hosted toolchain: link statically against the sysroot libc.a via the gcc
+# driver (see the specs file); the shared .sl libraries are not needed.
+userspace: $(USER_ELFS) $(DEPLOY_ELFS)
+else
 userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
+endif
 	@:
 
 $(BUILD_DIR)/user_crt0.o: userspace/libc/crt0.c $(USER_HEADERS)
@@ -315,10 +361,19 @@ $(LIB_FREETYPE_SL): $(FREETYPE_OBJS) userspace/libfreetype.ld
 # All shared libraries are passed to the linker, but --as-needed keeps
 # DT_NEEDED limited to the ones the program actually consumes (symbols it
 # references or that its needed libraries require).
+ifeq ($(AXIOME_HOSTED),1)
+# Hosted toolchain: the gcc driver (via the specs file) adds crt0/crti/crtn,
+# -lc (the static sysroot libc.a) and -T userspace/link.ld automatically, so
+# we only link the program's own object file.
+userspace/%.elf: $(BUILD_DIR)/%_user.o
+	@mkdir -p $(@D)
+	$(USER_LD) $(USER_CFLAGS) -o $@ $< $(AXIOME_HOSTED_LIBS)
+else
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+endif
 
 $(BUILD_DIR)/%_user.o: userspace/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
@@ -354,30 +409,60 @@ MKFSAXFS2_ELF_OBJS := $(BUILD_DIR)/deploy/mkfs_axfs2.o \
 	$(BUILD_DIR)/deploy/axfs2_core/extent_tree.o \
 	$(BUILD_DIR)/deploy/axfs2_core/file.o
 
+ifeq ($(AXIOME_HOSTED),1)
+userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS)
+	@mkdir -p $(@D)
+	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+else
 userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+endif
 
+ifeq ($(AXIOME_HOSTED),1)
+userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS)
+	@mkdir -p $(@D)
+	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+else
 userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+endif
 
+ifeq ($(AXIOME_HOSTED),1)
+userspace/mcopy.elf: $(MCOPY_ELF_OBJS)
+	@mkdir -p $(@D)
+	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+else
 userspace/mcopy.elf: $(MCOPY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+endif
 
+ifeq ($(AXIOME_HOSTED),1)
+userspace/mmd.elf: $(MMD_ELF_OBJS)
+	@mkdir -p $(@D)
+	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+else
 userspace/mmd.elf: $(MMD_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+endif
 
+ifeq ($(AXIOME_HOSTED),1)
+userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS)
+	@mkdir -p $(@D)
+	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+else
 userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+endif
 
 # Host-side AXFS2 formatter (enhanced to take a disk image + offset).
 $(BUILD_DIR)/kernel/mkfs_axfs2: tools/mkfs_axfs2.c \

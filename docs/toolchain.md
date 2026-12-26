@@ -81,6 +81,53 @@ x86_64-elf-as --version
 
 ---
 
+# Cross toolchain targeting axiomeOS (`x86_64-axiome`)
+
+The default `x86_64-elf` toolchain is freestanding: userspace must pass
+`-ffreestanding -nostdlib -nostartfiles` and link `userspace/libc.sl` by
+hand.  To compile userspace like a normal hosted system (plain
+`#include <stdio.h>`, `-lc` finds `libc.a`, `_start → main` via `crt1.o`),
+build the `x86_64-axiome` cross toolchain:
+
+```bash
+make toolchain
+```
+
+This runs `toolchain/build-axiome-gcc.sh`, which (resumably) builds:
+
+1. binutils for `x86_64-axiome`
+2. a bootstrap C-only GCC (`--without-headers`) + target libgcc
+3. the axiome libc headers into `$HOME/opt/cross/x86_64-axiome/sysroot/usr/include`
+4. a static `libc.a` plus `crt1.o`/`crti.o`/`crtn.o` into `sysroot/usr/lib`
+5. the final C and C++ GCC with `--with-sysroot`
+
+It installs alongside the existing `x86_64-elf` toolchain under
+`$HOME/opt/cross`, so both triples coexist.  The custom `axiome` OS is
+added to `config.sub` in both binutils and GCC so the `x86_64-axiome`
+triple is recognized as a bare-metal ELF target.
+
+Use it:
+
+```bash
+make CROSS_TRIPLE=x86_64-axiome userspace
+```
+
+or put it on `PATH`:
+
+```bash
+export PATH="$HOME/opt/cross/bin:$PATH"
+```
+
+Note: userspace still links with the explicit `userspace/link.ld`, which
+places segments at `0x10000000000` (`USERSPACE_BASE`); the ELF loader maps
+segments at their `p_vaddr` and does not relocate, so any binary you
+produce must load in the user window.  To drop `-ffreestanding`/
+`-nostdlib` `-nostartfiles`, switch to the sysroot headers (so `-lc`
+finds `sysroot/usr/lib/libc.a`) and let the gcc driver add `crt1`/`crti`/
+`crtn`.
+
+---
+
 # QEMU
 
 Verify that OVMF is installed:

@@ -13,4 +13,10 @@
 long getpid(void);
 int isatty(int fd);
 
+/* libgcc's gcov references these; axiomeOS userspace never calls them, so
+   they are declared (but intentionally not implemented) purely so the
+   cross-built target libgcc compiles. */
+int execv(const char *path, char *const argv[]);
+int execvp(const char *file, char *const argv[]);
+
 #endif
