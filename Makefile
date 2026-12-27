@@ -148,7 +148,6 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
 	find uptime free which timeout journal truncate fault_test hog wdtest quotatest schedtest \
-	axpreinstall axinstall
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
 # In-OS deploy tool ELFs (userspace/<tool>.elf).
 DEPLOY_ELF_PROGS := axdeploy mkfs_vfat mcopy mmd mkfs_axfs2
@@ -158,7 +157,8 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
-	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
+	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
+	-I userspace/libtls/inc -I userspace/libtls/axiome
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 LIBC_CFLAGS := $(USER_BASE_CFLAGS) -D__AXIOMEOS__
@@ -216,12 +216,16 @@ LIB_TLS_SL := userspace/libtls.sl
 
 # ---- BearSSL TLS library (userspace/libtls) ----
 # BearSSL sources are compiled verbatim from userspace/libtls/src; the
-# axiomeOS-specific entropy seeder lives in userspace/libtls/axiome.
+# axiomeOS-specific glue (entropy seeder, trust anchors) lives in
+# userspace/libtls/axiome.
 BEARSSL_SRCS := $(shell find userspace/libtls/src -name '*.c')
 BEARSSL_OBJS := $(patsubst userspace/libtls/src/%.c,$(BUILD_DIR)/tls/%.o,$(BEARSSL_SRCS))
-TLS_AXIOME_OBJ := $(BUILD_DIR)/tls_axiome_sysrng.o
+TLS_AXIOME_SRCS := userspace/libtls/axiome/sysrng.c \
+                   userspace/libtls/axiome/tls_pem.c
+TLS_AXIOME_OBJS := $(patsubst userspace/libtls/axiome/%.c,$(BUILD_DIR)/tls_axiome/%.o,$(TLS_AXIOME_SRCS))
 TLS_CFLAGS := $(USER_BASE_CFLAGS) \
 	-I userspace/libtls/inc -I userspace/libtls/src -I userspace/libc \
+	-I userspace/libtls/axiome \
 	-DBR_USE_UNIX_TIME=1
 
 LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
@@ -238,7 +242,8 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
-	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
+	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
+	-I userspace/libtls/inc -I userspace/libtls/axiome
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 # When userspace is built with the hosted x86_64-elf+sysroot toolchain
@@ -251,7 +256,8 @@ AXIOME_HOSTED := 1
 USER_BASE_CFLAGS := -mcmodel=large -mno-red-zone -fno-builtin -fno-stack-protector \
 	-O2 -g -pipe -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
-	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
+	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
+	-I userspace/libtls/inc -I userspace/libtls/axiome
 USER_CFLAGS := $(USER_BASE_CFLAGS)
 LIBC_CFLAGS := $(USER_BASE_CFLAGS) -D__AXIOMEOS__
 # All axiome defaults (-mcmodel=large, -T userspace/link.ld, crt0/crti/crtn,
@@ -381,14 +387,14 @@ $(BEARSSL_OBJS): $(BUILD_DIR)/tls/%.o: userspace/libtls/src/%.c $(wildcard users
 	@mkdir -p $(@D)
 	$(CC) $(TLS_CFLAGS) -c -o $@ $<
 
-$(TLS_AXIOME_OBJ): userspace/libtls/axiome/sysrng.c $(wildcard userspace/libtls/inc/*.h)
+$(TLS_AXIOME_OBJS): $(BUILD_DIR)/tls_axiome/%.o: userspace/libtls/axiome/%.c $(wildcard userspace/libtls/inc/*.h) userspace/libtls/axiome/tls_pem.h
 	@mkdir -p $(@D)
 	$(CC) $(TLS_CFLAGS) -c -o $@ $<
 
-$(LIB_TLS_SL): $(BEARSSL_OBJS) $(TLS_AXIOME_OBJ) userspace/libtls.ld
+$(LIB_TLS_SL): $(BEARSSL_OBJS) $(TLS_AXIOME_OBJS) userspace/libtls.ld
 	@mkdir -p $(@D)
 	$(LD) -shared -T userspace/libtls.ld --hash-style=sysv \
-		-soname libtls.sl -z max-page-size=0x1000 -o $@ $(BEARSSL_OBJS) $(TLS_AXIOME_OBJ)
+		-soname libtls.sl -z max-page-size=0x1000 -o $@ $(BEARSSL_OBJS) $(TLS_AXIOME_OBJS)
 
 -include $(BEARSSL_OBJS:.o=.d)
 

@@ -1,7 +1,8 @@
 /*
- * wget.c — HTTP/1.0 client that stores the downloaded body in a file.
+ * wget.c — HTTP/1.0 and HTTPS client that stores the downloaded body in a file.
  *
- *   wget http://host[:port][/path]
+ *   wget [--insecure] http://host[:port][/path]
+ *   wget [--insecure] https://host[:port][/path]
  *
  * The file name is taken from the URL path (default "index.html").
  * The protocol engine is in http_client.c, included here because each
@@ -28,7 +29,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    const char *path = strchr(url + 7, '/');   /* skip "http://" */
+    /* Skip the scheme (http:// or https://). */
+    const char *after_scheme = strstr(url, "://");
+    if (after_scheme)
+        after_scheme += 3;
+    else
+        after_scheme = url;
+
+    const char *path = strchr(after_scheme, '/');
     if (!path)
         path = "/";
     const char *name = strrchr(path, '/');

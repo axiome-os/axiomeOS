@@ -1,11 +1,19 @@
 /*
- * http_client.c — minimal HTTP/1.0 client shared by fetch(1) and wget(1).
+ * http_client.c — minimal HTTP/1.0 and HTTPS client shared by fetch(1) and wget(1).
  *
  *   GET <path> HTTP/1.0\r\nHost: <host>\r\n...\r\n\r\n
  *
  * HTTP/1.0 makes the server close the connection at the end of the body, so
  * the client simply reads until recv() returns 0 after splitting off the
  * headers at the first \r\n\r\n.
+ *
+ * HTTPS: when the URL scheme is "https://", the TCP connection is wrapped in
+ * a BearSSL TLS session (userspace/libtls).  The BearSSL engine drives the
+ * handshake on the first write/read; application data (the HTTP request and
+ * the response) then flows over the encrypted channel.  Server certificates
+ * are verified against the bundled trust anchors (userspace/libtls/axiome/
+ * tls_roots.c).  Kernel clock (time()) is used for X.509 validity-date
+ * checks.
  */
 
 #include "http_client.h"
@@ -15,10 +23,119 @@
 #include "libc/stdlib.h"
 #include <stddef.h>
 
+#include "bearssl.h"
+#include "bearssl_ssl.h"
+#include "bearssl_x509.h"
+#include "tls_pem.h"
+
 #define HTTP_BUF 4096
+
+/* ---- BearSSL TLS glue (over an already-connected TCP socket) ---- */
+
+/* Low-level read callback: pull raw TCP bytes from the underlying socket.
+   Blocks until at least one byte is available or the connection closes. */
+static int tls_read_cb(void *ctx, unsigned char *buf, size_t len)
+{
+    int fd = *(int *)ctx;
+    long n = sock_recv(fd, buf, len);
+    if (n <= 0)
+    {
+        printf("tls_read_cb: sock_recv=%ld (fatal)\n", n);
+        return -1;   /* error or clean EOF: fatal for the SSL engine */
+    }
+    return (int)n;
+}
+
+/* Low-level write callback: push raw TCP bytes to the underlying socket.
+   BearSSL expects all `len` bytes written (or -1 on error); loop until
+   done because tcp_send() may report a partial send. */
+static int tls_write_cb(void *ctx, const unsigned char *buf, size_t len)
+{
+    int fd = *(int *)ctx;
+    size_t done = 0;
+    while (done < len)
+    {
+        long w = sock_send(fd, buf + done, len - done);
+        if (w <= 0)
+            return -1;
+        done += (size_t)w;
+    }
+    /* BearSSL expects the write() semantic: return the byte count. */
+    return (int)done;
+}
+
+/* ---- URL parsing ---- */
+
+static int parse_url(const char *url, char *host, size_t hcap, int *port,
+                     char *path, size_t pcap, int *use_tls)
+{
+    const char *p;
+    if (strncmp(url, "https://", 8) == 0)
+    {
+        *use_tls = 1;
+        p = url + 8;
+        *port = 443;
+    }
+    else
+    {
+        if (strncmp(url, "http://", 7) != 0)
+            return -1;
+        *use_tls = 0;
+        p = url + 7;
+        *port = 80;
+    }
+    const char *slash = strchr(p, '/');
+    size_t hlen = slash ? (size_t)(slash - p) : strlen(p);
+    if (hlen == 0 || hlen >= hcap)
+        return -1;
+    memcpy(host, p, hlen);
+    host[hlen] = 0;
+
+    char *colon = strchr(host, ':');
+    if (colon)
+    {
+        *colon = 0;
+        *port = atoi(colon + 1);
+    }
+    if (slash)
+    {
+        strncpy(path, slash, pcap - 1);
+        path[pcap - 1] = 0;
+    }
+    else
+        strcpy(path, "/");
+    return *port > 0 && *port < 65536 ? 0 : -1;
+}
+
+static long write_all(int out, const void *buf, size_t n)
+{
+    const char *p = (const char *)buf;
+    size_t done = 0;
+    while (done < n)
+    {
+        long w = write(out, p + done, n - done);
+        if (w <= 0)
+            return -1;
+        done += (size_t)w;
+    }
+    return 0;
+}
+
+static const char *basename(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+/* ---- buffered reader over either a raw socket or a TLS session ---- */
 
 struct reader {
     int fd;
+    int use_tls;
+    /* TLS state (only meaningful when use_tls). */
+    br_ssl_client_context sc;
+    br_x509_minimal_context xc;
+    br_sslio_context ioc;
     char buf[HTTP_BUF];
     size_t pos;
     size_t len;
@@ -28,7 +145,11 @@ static int rd_fill(struct reader *r)
 {
     if (r->pos < r->len)
         return 0;
-    long n = sock_recv(r->fd, r->buf, sizeof(r->buf));
+    long n;
+    if (r->use_tls)
+        n = br_sslio_read(&r->ioc, r->buf, sizeof(r->buf));
+    else
+        n = sock_recv(r->fd, r->buf, sizeof(r->buf));
     if (n <= 0)
         return -1;
     r->pos = 0;
@@ -69,61 +190,11 @@ static int ci_prefix(const char *line, const char *prefix)
     return 1;
 }
 
-static int parse_url(const char *url, char *host, size_t hcap, int *port,
-                     char *path, size_t pcap)
-{
-    if (strncmp(url, "http://", 7) != 0)
-        return -1;
-    const char *p = url + 7;
-    const char *slash = strchr(p, '/');
-    size_t hlen = slash ? (size_t)(slash - p) : strlen(p);
-    if (hlen == 0 || hlen >= hcap)
-        return -1;
-    memcpy(host, p, hlen);
-    host[hlen] = 0;
-
-    *port = 80;
-    char *colon = strchr(host, ':');
-    if (colon)
-    {
-        *colon = 0;
-        *port = atoi(colon + 1);
-    }
-    if (slash)
-    {
-        strncpy(path, slash, pcap - 1);
-        path[pcap - 1] = 0;
-    }
-    else
-        strcpy(path, "/");
-    return *port > 0 && *port < 65536 ? 0 : -1;
-}
-
-static long write_all(int out, const void *buf, size_t n)
-{
-    const char *p = (const char *)buf;
-    size_t done = 0;
-    while (done < n)
-    {
-        long w = write(out, p + done, n - done);
-        if (w <= 0)
-            return -1;
-        done += (size_t)w;
-    }
-    return 0;
-}
-
-static const char *basename(const char *path)
-{
-    const char *s = strrchr(path, '/');
-    return s ? s + 1 : path;
-}
-
 int http_fetch(const char *url, const char *outfile)
 {
     char host[128], path[256];
-    int port;
-    if (parse_url(url, host, sizeof(host), &port, path, sizeof(path)) != 0)
+    int port, use_tls;
+    if (parse_url(url, host, sizeof(host), &port, path, sizeof(path), &use_tls) != 0)
     {
         printf("fetch: bad URL '%s'\n", url);
         return -1;
@@ -155,6 +226,50 @@ int http_fetch(const char *url, const char *outfile)
         return -1;
     }
 
+    struct reader r;
+    memset(&r, 0, sizeof(r));
+    r.fd = fd;
+    r.use_tls = use_tls;
+    r.pos = r.len = 0;
+
+    if (use_tls)
+    {
+        /* BearSSL I/O buffer. */
+        unsigned char tls_iobuf[BR_SSL_BUFSIZE_BIDI];
+        /* Load Mozilla's CA bundle from disk and build trust anchors. */
+        static br_x509_trust_anchor *g_tas;
+        static size_t g_tas_num;
+        static int g_tas_done;
+        if (!g_tas_done)
+        {
+            g_tas = tls_get_trust_anchors("/System/Certificates/cacert.pem",
+                                          &g_tas_num);
+            g_tas_done = 1;
+        }
+        if (g_tas && g_tas_num > 0)
+        {
+            br_ssl_client_init_full(&r.sc, &r.xc,
+                                    g_tas, g_tas_num);
+        }
+        else
+        {
+            /* No trust anchors: fail closed. */
+            printf("fetch: no TLS trust anchors available\n");
+            sock_close(fd);
+            return -1;
+        }
+        br_ssl_engine_set_buffer(&r.sc.eng, tls_iobuf, sizeof(tls_iobuf), 1);
+        if (!br_ssl_client_reset(&r.sc, host, 0))
+        {
+            printf("fetch: br_ssl_client_reset failed\n");
+            sock_close(fd);
+            return -1;
+        }
+        br_sslio_init(&r.ioc, &r.sc.eng,
+                      tls_read_cb, &r.fd,
+                      tls_write_cb, &r.fd);
+    }
+
     char req[512];
     snprintf(req, sizeof(req),
              "GET %s HTTP/1.0\r\n"
@@ -163,21 +278,43 @@ int http_fetch(const char *url, const char *outfile)
              "Connection: close\r\n"
              "\r\n",
              path, host);
-    if (sock_send(fd, req, strlen(req)) != (long)strlen(req))
-    {
-        printf("fetch: send failed\n");
-        sock_close(fd);
-        return -1;
-    }
 
-    struct reader r;
-    r.fd = fd;
-    r.pos = r.len = 0;
+    if (use_tls)
+    {
+        /* The first write_all performs the TLS handshake, then injects
+           the HTTP request as application data. */
+        if (br_sslio_write_all(&r.ioc, req, strlen(req)) < 0)
+        {
+            int err = br_ssl_engine_last_error(&r.sc.eng);
+            printf("fetch: TLS handshake/request failed (ssl error %d)\n", err);
+            br_sslio_close(&r.ioc);
+            sock_close(fd);
+            return -1;
+        }
+        if (br_sslio_flush(&r.ioc) < 0)
+        {
+            printf("fetch: TLS flush failed\n");
+            br_sslio_close(&r.ioc);
+            sock_close(fd);
+            return -1;
+        }
+    }
+    else
+    {
+        if (sock_send(fd, req, strlen(req)) != (long)strlen(req))
+        {
+            printf("fetch: send failed\n");
+            sock_close(fd);
+            return -1;
+        }
+    }
 
     char line[512];
     if (rd_line(&r, line, sizeof(line)) != 0 || strncmp(line, "HTTP/", 5) != 0)
     {
         printf("fetch: no HTTP response\n");
+        if (use_tls)
+            br_sslio_close(&r.ioc);
         sock_close(fd);
         return -1;
     }
@@ -193,6 +330,8 @@ int http_fetch(const char *url, const char *outfile)
         if (out < 0)
         {
             printf("fetch: cannot create %s\n", outfile);
+            if (use_tls)
+                br_sslio_close(&r.ioc);
             sock_close(fd);
             return -1;
         }
@@ -213,7 +352,11 @@ int http_fetch(const char *url, const char *outfile)
     {
         if (body < 0)
             break;
-        long n = sock_recv(fd, tmp, sizeof(tmp));
+        long n;
+        if (use_tls)
+            n = br_sslio_read(&r.ioc, tmp, sizeof(tmp));
+        else
+            n = sock_recv(fd, tmp, sizeof(tmp));
         if (n <= 0)
             break;
         if (write_all(out, tmp, (size_t)n) != 0)
@@ -224,6 +367,8 @@ int http_fetch(const char *url, const char *outfile)
         body += n;
     }
 
+    if (use_tls)
+        br_sslio_close(&r.ioc);
     if (outfile)
         close(out);
     sock_close(fd);
