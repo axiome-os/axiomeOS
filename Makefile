@@ -161,7 +161,7 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
-LIBC_CFLAGS := $(USER_BASE_CFLAGS)
+LIBC_CFLAGS := $(USER_BASE_CFLAGS) -D__AXIOMEOS__
 
 CRT0_OBJ := $(BUILD_DIR)/user_crt0.o
 
@@ -208,7 +208,8 @@ LIB_ALUMINIUM_OBJS := \
 	$(BUILD_DIR)/libaluminium_backend.o \
 	$(BUILD_DIR)/libaluminium_sync.o \
 	$(BUILD_DIR)/libaluminium_ext.o \
-	$(BUILD_DIR)/libaluminium_software.o
+	$(BUILD_DIR)/libaluminium_software.o \
+	$(BUILD_DIR)/libaluminium_axiome.o
 LIB_ALUMINIUM_SL := userspace/libaluminium.sl
 LIB_FREETYPE_SL := userspace/libfreetype.sl
 
@@ -241,7 +242,7 @@ USER_BASE_CFLAGS := -mcmodel=large -mno-red-zone -fno-builtin -fno-stack-protect
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 USER_CFLAGS := $(USER_BASE_CFLAGS)
-LIBC_CFLAGS := $(USER_BASE_CFLAGS)
+LIBC_CFLAGS := $(USER_BASE_CFLAGS) -D__AXIOMEOS__
 # All axiome defaults (-mcmodel=large, -T userspace/link.ld, crt0/crti/crtn,
 # -lc) are baked into the gcc driver itself (see toolchain/build-axiome-gcc.sh),
 # so linking through the plain gcc driver produces a DYNAMIC axiome ELF by
@@ -320,6 +321,10 @@ $(BUILD_DIR)/libaluminium_ext.o: ports/aluminium/src/ext.c
 	$(CC) $(LIBC_CFLAGS) $(ALUMINIUM_INC) -c $< -o $@
 
 $(BUILD_DIR)/libaluminium_software.o: ports/aluminium/backends/software/aluminium_software.c
+	@mkdir -p $(@D)
+	$(CC) $(LIBC_CFLAGS) $(ALUMINIUM_INC) -c $< -o $@
+
+$(BUILD_DIR)/libaluminium_axiome.o: ports/aluminium/backends/axiome/aluminium_axiome.c ports/aluminium/backends/axiome/aluminium_axiome.h
 	@mkdir -p $(@D)
 	$(CC) $(LIBC_CFLAGS) $(ALUMINIUM_INC) -c $< -o $@
 

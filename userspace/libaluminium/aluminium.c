@@ -1,8 +1,10 @@
 /* aluminium.c — axiomeOS userspace client library for the Aluminium
  * graphics API.
  *
- * Wraps ioctls on /devices/aluminium0 and provides convenience helpers
- * for command buffer recording, submission, and presentation.
+ * Wraps the Aluminium core API and provides axiomeOS-specific convenience
+ * helpers. Buffer allocation and presentation go through the DRM device
+ * (/devices/card0) — the kernel owns GEM + KMS only, never aluminium
+ * command opcodes.
  *
  * Links against libc.sl (syscall wrappers, open/read/write/ioctl).
  */
@@ -13,31 +15,12 @@
 #include <stdint.h>
 #include <string.h>
 
-/* IOCTL numbers — must match kernel/aluminium.h. */
-#define AL_IOCTL_CREATE_DEVICE 0xA0
-#define AL_IOCTL_GEM_CREATE    0xA2
-#define AL_IOCTL_GEM_MMAP      0xA3
-#define AL_IOCTL_GEM_FREE      0xA4
-#define AL_IOCTL_SUBMIT        0xA5
-#define AL_IOCTL_PRESENT       0xA6
-#define AL_IOCTL_GET_MODE      0xA7
-#define AL_IOCTL_GET_CAPS      0xA8
+/* DRM ioctl numbers (mirror kernel/drm/drm_ioctl.h). */
+#define DRM_IOCTL_BASE           0x40u
+#define DRM_IOCTL_GET_MODE       (DRM_IOCTL_BASE + 0x09u)
+#define DRM_IOCTL_GET_CAPS       (DRM_IOCTL_BASE + 0x0Au)
 
-#define ALUMINIUM_PATH "/devices/aluminium0"
-
-/* Userspace copies of kernel IOCTL structs (kernel/aluminium.h). */
-struct aluminium_present {
-    uint32_t gem_handle;
-    uint32_t x, y, w, h;
-};
-
-struct aluminium_get_mode {
-    uint32_t width;
-    uint32_t height;
-    uint32_t pitch;
-    uint32_t bpp;
-    uint32_t format;
-};
+#define DRM_DEV_PATH "/devices/card0"
 
 /* ---- global state ---- */
 
@@ -53,7 +36,7 @@ int al_axiome_open(void)
     if (g_al_fd >= 0)
         return 0;
 
-    g_al_fd = open(ALUMINIUM_PATH, O_RDWR);
+    g_al_fd = open(DRM_DEV_PATH, O_RDWR);
     if (g_al_fd < 0)
         return -1;
 
@@ -235,16 +218,13 @@ int al_axiome_wait_fence(AlFence fence, uint64_t timeout_ns)
 
 int al_axiome_present(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
-    if (g_al_fd < 0)
+    (void)x; (void)y; (void)w; (void)h;
+    if (!g_al_queue)
         return -1;
-    struct aluminium_present req;
-    __builtin_memset(&req, 0, sizeof(req));
-    req.x = x;
-    req.y = y;
-    req.w = w;
-    req.h = h;
-    long r = ioctl(g_al_fd, AL_IOCTL_PRESENT, &req);
-    return (r == 0) ? 0 : -1;
+    /* Present via the backend (DRM page-flip on /devices/card0),
+     * not via a kernel command-interpreting ioctl. */
+    AlResult res = alQueuePresent(g_al_queue, 0, NULL, NULL, 0, NULL);
+    return (res == AL_SUCCESS) ? 0 : -1;
 }
 
 int al_axiome_get_mode(uint32_t *w, uint32_t *h, uint32_t *pitch,
@@ -252,14 +232,14 @@ int al_axiome_get_mode(uint32_t *w, uint32_t *h, uint32_t *pitch,
 {
     if (g_al_fd < 0 || !w || !h || !pitch || !bpp)
         return -1;
-    struct aluminium_get_mode mode;
-    __builtin_memset(&mode, 0, sizeof(mode));
-    long r = ioctl(g_al_fd, AL_IOCTL_GET_MODE, &mode);
+    uint32_t out[5];
+    __builtin_memset(out, 0, sizeof(out));
+    long r = ioctl(g_al_fd, DRM_IOCTL_GET_MODE, out);
     if (r != 0)
         return -1;
-    *w = mode.width;
-    *h = mode.height;
-    *pitch = mode.pitch;
-    *bpp = mode.bpp;
+    *w = out[0];
+    *h = out[1];
+    *pitch = out[2];
+    *bpp = out[3];
     return 0;
 }

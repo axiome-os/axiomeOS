@@ -26,7 +26,7 @@ extern "C" {
  * AxiomeOS-specific convenience layer                              *
  * ---------------------------------------------------------------- */
 
-/* Open a connection to /devices/aluminium0 and create an Aluminium
+/* Open a connection to /devices/card0 (DRM) and create an Aluminium
  * instance + device in one call. Returns 0 on success, -1 on failure. */
 int al_axiome_open(void);
 
