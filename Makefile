@@ -212,6 +212,17 @@ LIB_ALUMINIUM_OBJS := \
 	$(BUILD_DIR)/libaluminium_axiome.o
 LIB_ALUMINIUM_SL := userspace/libaluminium.sl
 LIB_FREETYPE_SL := userspace/libfreetype.sl
+LIB_TLS_SL := userspace/libtls.sl
+
+# ---- BearSSL TLS library (userspace/libtls) ----
+# BearSSL sources are compiled verbatim from userspace/libtls/src; the
+# axiomeOS-specific entropy seeder lives in userspace/libtls/axiome.
+BEARSSL_SRCS := $(shell find userspace/libtls/src -name '*.c')
+BEARSSL_OBJS := $(patsubst userspace/libtls/src/%.c,$(BUILD_DIR)/tls/%.o,$(BEARSSL_SRCS))
+TLS_AXIOME_OBJ := $(BUILD_DIR)/tls_axiome_sysrng.o
+TLS_CFLAGS := $(USER_BASE_CFLAGS) \
+	-I userspace/libtls/inc -I userspace/libtls/src -I userspace/libc \
+	-DBR_USE_UNIX_TIME=1
 
 LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
 
@@ -262,9 +273,9 @@ ifeq ($(AXIOME_HOSTED),1)
 # partition by root_manifest.txt as Libraries/*.sl).  Linking is dynamic by
 # default: the gcc driver adds -lc which finds sysroot/usr/lib/libc.so.
 # Pass -static for a static binary.
-userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
+userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 else
-userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
+userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 endif
 	@:
 
@@ -365,6 +376,22 @@ $(LIB_FREETYPE_SL): $(FREETYPE_OBJS) userspace/libfreetype.ld
 
 -include $(FREETYPE_OBJS:.o=.d)
 
+# BearSSL source objects (preserve src/ subdirectory layout under build/tls/).
+$(BEARSSL_OBJS): $(BUILD_DIR)/tls/%.o: userspace/libtls/src/%.c $(wildcard userspace/libtls/inc/*.h)
+	@mkdir -p $(@D)
+	$(CC) $(TLS_CFLAGS) -c -o $@ $<
+
+$(TLS_AXIOME_OBJ): userspace/libtls/axiome/sysrng.c $(wildcard userspace/libtls/inc/*.h)
+	@mkdir -p $(@D)
+	$(CC) $(TLS_CFLAGS) -c -o $@ $<
+
+$(LIB_TLS_SL): $(BEARSSL_OBJS) $(TLS_AXIOME_OBJ) userspace/libtls.ld
+	@mkdir -p $(@D)
+	$(LD) -shared -T userspace/libtls.ld --hash-style=sysv \
+		-soname libtls.sl -z max-page-size=0x1000 -o $@ $(BEARSSL_OBJS) $(TLS_AXIOME_OBJ)
+
+-include $(BEARSSL_OBJS:.o=.d)
+
 # All shared libraries are passed to the linker, but --as-needed keeps
 # DT_NEEDED limited to the ones the program actually consumes (symbols it
 # references or that its needed libraries require).
@@ -373,11 +400,11 @@ ifeq ($(AXIOME_HOSTED),1)
 # (-lc finds shared before static); pass -static for a static binary.  The
 # gcc driver adds crt0/crti/crtn and -lc automatically.  GUI shared libs are
 # passed as explicit paths; --as-needed drops unused ones from DT_NEEDED.
-userspace/%.elf: $(BUILD_DIR)/%_user.o $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
+userspace/%.elf: $(BUILD_DIR)/%_user.o $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 	@mkdir -p $(@D)
-	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $< $(LIB_AXW_OBJ) $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $< $(LIB_AXW_OBJ) $(AXIOME_HOSTED_LIBS) $(LIB_TLS_SL)
 else
-userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_AXW_OBJ)
+userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
