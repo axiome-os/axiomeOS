@@ -3,33 +3,37 @@
 #include "stdlib.h"
 #include "string.h"
 
-/* su: switch the current process to another uid/gid (requires CAP_SETUID)
-    and exec a shell. With no argument, switches to uid 0 (admin). A
-    non-numeric argument is resolved through the user database. */
-int main(int argc, char **argv)
+/* su: switch user / elevate to the administrator (root, uid 0) principal.
+ *
+ * `su` is installed setuid-root (owner uid 0, mode 4755), so the kernel's
+ * exec path (S_ISUID) launches it with euid 0 and the ROLE_ADMIN capability
+ * set.  From there it can assume the target identity and spawn a shell as
+ * that principal.  Without the setuid bit, a regular user lacks CAP_SETUID
+ * and su fails gracefully ("setuid failed").
+ *
+ * Policy:
+ *   * already the target identity (ruid==euid==tuid): spawn a shell directly.
+ *   * genuine root (ruid==0): may su to any user, password-less.
+ *   * regular user: may only `su` to root/admin (tuid==0), after proving the
+ *     caller's own password.  `su <other user>` is denied for non-root.
+ */
+static int read_line(char *buf, int max)
 {
-    uid_t uid = 0;
-    gid_t gid = 0;
-
-    if (argc > 1)
+    int i = 0;
+    for (;;)
     {
-        /* Try to resolve as a username first, then fall back to numeric. */
-        if (sys_getpwnam(argv[1], &uid, &gid) != 0)
-            uid = (uid_t)atoi(argv[1]);
+        int c = getchar();
+        if (c < 0) { ax_syscall6(SYS_YIELD, 0, 0, 0, 0, 0, 0); continue; }
+        if (c == '\n' || c == '\r') break;
+        if (i < max - 1) buf[i++] = (char)c;
     }
+    buf[i] = 0;
+    return i;
+}
 
-    if (setuid(uid) < 0)
-    {
-        printf("su: permission denied (need CAP_SETUID)\n");
-        return 1;
-    }
-    if (setgid(gid) < 0)
-    {
-        printf("su: failed to set group\n");
-        return 1;
-    }
-
-    /* Re-exec a shell as the new identity. */
+static int spawn_shell(void)
+{
+    /* Re-exec a shell as the current (target) identity. */
     long pid = sys_spawn_cmd("sh", 2);
     if (pid < 0)
     {
@@ -39,4 +43,69 @@ int main(int argc, char **argv)
     int status = 0;
     sys_waitpid((int)pid, &status);
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *target_name = (argc > 1) ? argv[1] : "root";
+    uid_t tuid = 0;
+    gid_t tgid = 0;
+
+    /* Resolve the target user by name, then fall back to a numeric uid. */
+    if (sys_getpwnam(target_name, &tuid, &tgid) != 0)
+    {
+        tuid = (uid_t)atoi(target_name);
+        tgid = tuid;
+    }
+
+    uid_t ruid = getuid();
+    uid_t euid = geteuid();
+
+    int authorized = 0;
+
+    if (ruid == tuid && euid == tuid)
+    {
+        /* Already running as the target identity: nothing to change. */
+        authorized = 1;
+    }
+    else if (ruid == 0)
+    {
+        /* Genuine root may switch to any user, password-less. */
+        authorized = 1;
+    }
+    else if (tuid == 0)
+    {
+        /* Regular user elevating to administrator: prove you are who you
+         * claim to be (your own password authorizes elevation). */
+        char name[64];
+        char pass[128];
+        if (sys_getpwuid(ruid, name, sizeof(name)) == 0 && name[0])
+        {
+            printf("su: password for %s: ", name);
+            read_line(pass, sizeof(pass));
+            putchar('\n');
+            if (sys_authenticate(name, pass) == (int)ruid)
+                authorized = 1;
+        }
+    }
+
+    if (!authorized)
+    {
+        printf("su: authentication failed\n");
+        return 1;
+    }
+
+    if (setuid(tuid) < 0)
+    {
+        printf("su: setuid to uid %u failed (need CAP_SETUID)\n",
+               (unsigned int)tuid);
+        return 1;
+    }
+    if (setgid(tgid) < 0)
+    {
+        printf("su: setgid to gid %u failed\n", (unsigned int)tgid);
+        return 1;
+    }
+
+    return spawn_shell();
 }
