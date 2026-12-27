@@ -236,29 +236,32 @@ USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 # (0x10000000000).  No -ffreestanding/-nostdlib/-nostartfiles/-fpie required.
 ifeq ($(findstring axiome,$(CROSS_PREFIX)),axiome)
 AXIOME_HOSTED := 1
-AXIOME_SPEC := $(patsubst %/bin,%,$(CROSS_PREFIX))/specs/axiome.specs
 USER_BASE_CFLAGS := -mcmodel=large -mno-red-zone -fno-builtin -fno-stack-protector \
 	-O2 -g -pipe -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY
 USER_CFLAGS := $(USER_BASE_CFLAGS)
 LIBC_CFLAGS := $(USER_BASE_CFLAGS)
-# Link through the gcc driver so the specs file adds crt0/crti/crtn, -lc and
-# -T userspace/link.ld automatically.
-USER_LD := $(CC) -specs=$(AXIOME_SPEC)
-# Static sysroot libraries for GUI programs (libaxmui, libaluminium, libaxw,
-# libfreetype).  Linked into every hosted binary; the linker discards unused
-# members.  --start-group/--end-group handles freetype's internal circular
-# module references.
-AXIOME_HOSTED_LIBS := -Wl,--start-group -laxmui -laluminium -laxw -lfreetype -Wl,--end-group
+# All axiome defaults (-mcmodel=large, -T userspace/link.ld, crt0/crti/crtn,
+# -lc) are baked into the gcc driver itself (see toolchain/build-axiome-gcc.sh),
+# so linking through the plain gcc driver produces a DYNAMIC axiome ELF by
+# default: -lc finds sysroot/usr/lib/libc.so (shared) before libc.a.  Pass
+# -static for a static binary.  -specs= is no longer needed.
+USER_LD := $(CC)
+# GUI shared libraries are passed as explicit file paths (gcc can't find
+# .sl files with -l).  --as-needed (added at the link rule) keeps DT_NEEDED
+# limited to the libraries the program actually consumes.
+AXIOME_HOSTED_LIBS := $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
 else
 USER_LD := $(LD)
 endif
 
 ifeq ($(AXIOME_HOSTED),1)
-# Hosted toolchain: link statically against the sysroot libc.a via the gcc
-# driver (see the specs file); the shared .sl libraries are not needed.
-userspace: $(USER_ELFS) $(DEPLOY_ELFS)
+# Hosted toolchain: build the shared libraries too (installed to the root
+# partition by root_manifest.txt as Libraries/*.sl).  Linking is dynamic by
+# default: the gcc driver adds -lc which finds sysroot/usr/lib/libc.so.
+# Pass -static for a static binary.
+userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
 else
 userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
 endif
@@ -361,12 +364,13 @@ $(LIB_FREETYPE_SL): $(FREETYPE_OBJS) userspace/libfreetype.ld
 # DT_NEEDED limited to the ones the program actually consumes (symbols it
 # references or that its needed libraries require).
 ifeq ($(AXIOME_HOSTED),1)
-# Hosted toolchain: the gcc driver (via the specs file) adds crt0/crti/crtn,
-# -lc (the static sysroot libc.a) and -T userspace/link.ld automatically, so
-# we only link the program's own object file.
-userspace/%.elf: $(BUILD_DIR)/%_user.o
+# Hosted toolchain: link dynamically against the sysroot libc.so by default
+# (-lc finds shared before static); pass -static for a static binary.  The
+# gcc driver adds crt0/crti/crtn and -lc automatically.  GUI shared libs are
+# passed as explicit paths; --as-needed drops unused ones from DT_NEEDED.
+userspace/%.elf: $(BUILD_DIR)/%_user.o $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
 	@mkdir -p $(@D)
-	$(USER_LD) $(USER_CFLAGS) -o $@ $< $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $< $(LIB_AXW_OBJ) $(AXIOME_HOSTED_LIBS)
 else
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
@@ -411,7 +415,7 @@ MKFSAXFS2_ELF_OBJS := $(BUILD_DIR)/deploy/mkfs_axfs2.o \
 ifeq ($(AXIOME_HOSTED),1)
 userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS)
 	@mkdir -p $(@D)
-	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
 userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
@@ -422,7 +426,7 @@ endif
 ifeq ($(AXIOME_HOSTED),1)
 userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS)
 	@mkdir -p $(@D)
-	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
 userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
@@ -433,7 +437,7 @@ endif
 ifeq ($(AXIOME_HOSTED),1)
 userspace/mcopy.elf: $(MCOPY_ELF_OBJS)
 	@mkdir -p $(@D)
-	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
 userspace/mcopy.elf: $(MCOPY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
@@ -444,7 +448,7 @@ endif
 ifeq ($(AXIOME_HOSTED),1)
 userspace/mmd.elf: $(MMD_ELF_OBJS)
 	@mkdir -p $(@D)
-	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
 userspace/mmd.elf: $(MMD_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)
@@ -455,7 +459,7 @@ endif
 ifeq ($(AXIOME_HOSTED),1)
 userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS)
 	@mkdir -p $(@D)
-	$(USER_LD) $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
 userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 	@mkdir -p $(@D)

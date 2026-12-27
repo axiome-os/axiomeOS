@@ -7,7 +7,9 @@
 # axiome libc headers/libraries automatically.  Userspace programs can then
 # be compiled like a normal hosted system:
 #
-#   x86_64-elf-gcc foo.c -o foo          # -lc finds sysroot/usr/lib/libc.a
+#   x86_64-elf-gcc foo.c -o foo          # -lc finds sysroot/usr/lib/libc.so
+#                                          (dynamic by default; -static uses
+#                                          sysroot/usr/lib/libc.a)
 #   make CROSS_PREFIX=$HOME/opt/axiome/bin userspace
 #
 # No `-ffreestanding -nostdlib -nostartfiles` is required; the gcc driver
@@ -35,6 +37,11 @@ GNU_MIRROR="${PROTO}ftp.gnu.org/gnu"
 
 PATH="$PREFIX/bin:$PATH"
 export PATH
+# Building a cross toolchain requires the HOST compiler.  The top-level
+# Makefile exports CC/CXX/AS/LD pointing at the (not-yet-built) cross tools,
+# so unset them here to avoid configure picking up a not-yet-installed
+# x86_64-axiome-gcc as the host compiler.
+unset CC CXX AS LD AR NM RANLIB
 
 mkdir -p "$WORK_DIR" "$PREFIX"
 cd "$WORK_DIR"
@@ -119,31 +126,30 @@ if ! stamp_is_done gcc-bootstrap; then
 fi
 
 # ---------------------------------------------------------------------------
-# Stage 5: build axiome libc.a + crt1/crti/crtn with the bootstrap compiler
+# Stage 5: build axiome libc (static libc.a + shared libc.so) with the
+# bootstrap compiler
 # ---------------------------------------------------------------------------
 if ! stamp_is_done libc; then
     echo "==> [5/6] Building axiome libc for ${TARGET} ..."
     rm -rf build-libc
     mkdir -p build-libc && cd build-libc
     CC="$TARGET-gcc"
-    # NOTE: axiome userspace is loaded at a fixed high address
-    # (USERSPACE_BASE = 0x10000000000) by the kernel ELF loader, which maps
-    # PT_LOAD segments at their p_vaddr and does not relocate.  -mcmodel=small
-    # emits 32-bit absolute relocations that cannot reach 1 TiB, and -fPIC
-    # emits GOT relocations that the static link cannot resolve.  -mcmodel=large
-    # (64-bit absolute addressing, no -fPIC) is what makes static -lc linking
-    # at USERSPACE_BASE work.
+    # Compile all objects once with -fPIC -mcmodel=large: PIC objects work
+    # in both the static archive (libc.a, for -static linking) and the
+    # shared object (libc.so, for default dynamic linking).  mcmodel=large
+    # is required because axiome userspace loads at USERSPACE_BASE
+    # (0x10000000000); small-model 32-bit relocations can't reach it.
     $CC -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
-        -mcmodel=large -mno-red-zone -O2 -pipe \
+        -fPIC -mcmodel=large -mno-red-zone -O2 -pipe \
         -I"$SYSROOT/usr/include" \
         -c "$LIBC_DIR/errno.c" "$LIBC_DIR/string.c" "$LIBC_DIR/stdlib.c" \
         "$LIBC_DIR/stdio.c" "$LIBC_DIR/syscall.c" "$LIBC_DIR/signal.c" \
         "$LIBC_DIR/time.c" "$LIBC_DIR/getopt.c" "$LIBC_DIR/fnmatch.c" \
         "$LIBC_DIR/utf8.c"
-    # crt0.c provides _start -> main; install as crt0.o (the name the gcc
-    # driver adds by default) so plain `foo.c` links without -nostartfiles.
+    # crt0.c provides _start -> main; install as crt0.o so plain `foo.c`
+    # links without -nostartfiles.
     $CC -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
-        -mcmodel=large -mno-red-zone -O2 -pipe \
+        -fPIC -mcmodel=large -mno-red-zone -O2 -pipe \
         -I"$SYSROOT/usr/include" \
         -c "$LIBC_DIR/crt0.c" -o crt0.o
     cp crt0.o crt1.o
@@ -152,9 +158,24 @@ if ! stamp_is_done libc; then
     printf '.text\n.globl _fini\n.type _fini,@function\n_fini:\n\tretq\n.size _fini,.-_fini\n.previous\n' > crtn.S
     $TARGET-as -o crti.o crti.S
     $TARGET-as -o crtn.o crtn.S
-    $TARGET-ar rcs libc.a *.o
+    # libc object files (library proper — no crt files; those come from
+    # STARTFILE_SPEC at link time).
+    LIBC_OBJS="errno.o string.o stdlib.o stdio.o syscall.o signal.o \
+               time.o getopt.o fnmatch.o utf8.o"
+    # Static archive: linked when the user passes -static.
+    $TARGET-ar rcs libc.a $LIBC_OBJS
+    # Shared object: linked by default (-lc finds libc.so before libc.a).
+    # Soname libc.sl so the kernel's dynamic linker resolves DT_NEEDED to
+    # Libraries/libc.sl on the root partition.
+    $TARGET-ld -shared -T "$REPO_ROOT/userspace/libc.ld" \
+        -soname libc.sl -z max-page-size=0x1000 -o libc.so $LIBC_OBJS
     mkdir -p "$SYSROOT/usr/lib"
-    cp libc.a crt0.o crt1.o crti.o crtn.o "$SYSROOT/usr/lib/"
+    cp libc.a libc.so "$SYSROOT/usr/lib/"
+    cp crt0.o crt1.o crti.o crtn.o "$SYSROOT/usr/lib/"
+    # Also install the crt files into the gcc lib dir so the baked-in
+    # STARTFILE_SPEC (absolute paths) finds them at link time.
+    mkdir -p "$PREFIX/lib/gcc/$TARGET/$GCC_VER"
+    cp crt0.o crti.o crtn.o "$PREFIX/lib/gcc/$TARGET/$GCC_VER/"
     cd "$WORK_DIR"
     stamp_done libc
 fi
@@ -166,6 +187,51 @@ if ! stamp_is_done gcc-final; then
     echo "==> [6/6] Building final gcc (${TARGET}, C+C++, sysroot=${SYSROOT}) ..."
     rm -rf build-gcc-final
     mkdir -p build-gcc-final && cd build-gcc-final
+    # Bake axiome's default specs into gcc itself so plain invocation works:
+    #   * cc1:   -mcmodel=large -mno-red-zone   (reach the 1 TiB load address)
+    #   * link:  -T <prefix>/lib/gcc/x86_64-elf/<ver>/axiome.ld
+    #   * startfile: crt0/crti/crtn (absolute paths, large-model)
+    #   * lib:   -lc only (no -lg)
+    # Must run before configure/make.
+    python3 - "$PREFIX" "$GCC_VER" <<'PY'
+import sys
+prefix, gcc_ver = sys.argv[1], sys.argv[2]
+p = f"../gcc-{gcc_ver}/gcc/gcc.cc"
+lines = open(p).read().split("\n")
+out = []
+i = 0
+while i < len(lines):
+    ln = lines[i]
+    if " %{m*} %{aux-info*}" in ln:
+        out.append(ln.replace(" %{m*} %{aux-info*}",
+                              " %{m*} %{!mcmodel=*:-mcmodel=large -mno-red-zone} %{aux-info*}"))
+    elif ln.startswith("#define LINK_SPEC"):
+        out.append('#define LINK_SPEC "%%{!T*:-T %s/lib/gcc/x86_64-elf/%s/axiome.ld} %%{static:-static}"'
+                   % (prefix, gcc_ver))
+    elif ln.startswith("#define LIB_SPEC"):
+        out.append('#define LIB_SPEC "%{!shared:%{!p:%{!pg:-lc}}%{p:-lc_p}%{pg:-lc_p}}"')
+    elif ln.startswith("#define STARTFILE_SPEC"):
+        out.append('#define STARTFILE_SPEC  \\')
+        out.append('  "%s/lib/gcc/x86_64-elf/%s/crt0.o" \\'
+                   % (prefix, gcc_ver))
+        out.append('  "%s/lib/gcc/x86_64-elf/%s/crti.o" \\'
+                   % (prefix, gcc_ver))
+        out.append('  "%s/lib/gcc/x86_64-elf/%s/crtn.o"'
+                   % (prefix, gcc_ver))
+        # Skip the original continuation lines, but keep the #endif.
+        i += 1
+        while i < len(lines) and not lines[i].startswith("#endif"):
+            i += 1
+        if i < len(lines):
+            out.append(lines[i])  # append #endif
+            i += 1  # move past it
+            continue  # skip outer i += 1
+    else:
+        out.append(ln)
+    i += 1
+open(p, "w").write("\n".join(out))
+print("baked axiome specs into gcc.cc")
+PY
     ../gcc-${GCC_VER}/configure \
         --target="$TARGET" \
         --prefix="$PREFIX" \
@@ -191,18 +257,63 @@ if ! stamp_is_done gcc-final; then
     stamp_done gcc-final
 fi
 
+# ---------------------------------------------------------------------------
+# Stage 7: copy the axiome linker script into the gcc lib dir so the baked-in
+# LINK_SPEC (-T axiome.ld) finds it at link time.
+# ---------------------------------------------------------------------------
+if ! stamp_is_done specs; then
+    echo "==> [7/8] Installing axiome linker script ..."
+    mkdir -p "$PREFIX/lib/gcc/$TARGET/$GCC_VER"
+    cp "$REPO_ROOT/userspace/link.ld" "$PREFIX/lib/gcc/$TARGET/$GCC_VER/axiome.ld"
+    stamp_done specs
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 8: x86_64-axiome-* aliases (wrapper scripts + binutils symlinks).
+#
+# All axiome defaults (-mcmodel=large, -T axiome.ld, crt0/crti/crtn, -lc)
+# are baked into gcc itself, so the wrappers are thin: they just exec the
+# real x86_64-elf-gcc/g++.  The ideal works with no extra flags:
+#   x86_64-axiome-gcc -O2 -g wget.c -o wget.elf
+# ---------------------------------------------------------------------------
+if ! stamp_is_done aliases; then
+    echo "==> [8/8] Installing x86_64-axiome-* aliases ..."
+    bindir="$PREFIX/bin"
+    rm -f "$bindir/x86_64-axiome-gcc" "$bindir/x86_64-axiome-g++"
+    for prog in gcc g++; do
+        cat > "$bindir/x86_64-axiome-$prog" <<EOF
+#!/bin/sh
+# x86_64-axiome-$prog: hosted cross compiler for axiomeOS.
+# Plain invocation works: x86_64-axiome-$prog -O2 -g wget.c -o wget.elf
+# All axiome defaults are baked into gcc itself.
+SELF="\$0"
+case "\$SELF" in
+  */*) ;;
+  *) SELF=\$(command -v -- "\$SELF") || exit 1 ;;
+esac
+DIR=\$(dirname -- "\$SELF")
+exec "\$DIR/x86_64-elf-$prog" "\$@"
+EOF
+        chmod +x "$bindir/x86_64-axiome-$prog"
+    done
+    # Symlink the binutils (they need no specs).
+    for b in ar as ld nm objcopy objdump ranlib readelf strip; do
+        ln -sf "$bindir/x86_64-elf-$b" "$bindir/x86_64-axiome-$b"
+    done
+    stamp_done aliases
+fi
+
 echo
 echo "==> Done. Installed to ${PREFIX}"
-echo "    Binaries: ${PREFIX}/bin/${TARGET}-*"
+echo "    Binaries: ${PREFIX}/bin/${TARGET}-*  (x86_64-elf, the native GCC triple)"
+echo "    Aliases:  ${PREFIX}/bin/x86_64-axiome-gcc/g++  (wrappers; all defaults baked into gcc)"
 echo "    Sysroot:  ${SYSROOT}"
 echo
+echo "    Ideal:    x86_64-axiome-gcc -O2 -g wget.c -o wget.elf   (no extra flags)"
 echo "    Use it:   make CROSS_PREFIX=${PREFIX}/bin CROSS_TRIPLE=x86_64-elf userspace"
 echo "    Or:       export PATH=\"${PREFIX}/bin:\$PATH\""
-echo "    Test:     ${TARGET}-gcc --version"
+echo "    Test:     x86_64-axiome-gcc --version"
 echo
-echo "    Note: userspace still links with the explicit userspace/link.ld (load"
-echo "    address 0x10000000000 = USERSPACE_BASE).  The ELF loader maps segments"
-echo "    at their p_vaddr and does not relocate, so binaries must load in the"
-echo "    user window.  To drop -ffreestanding/-nostdlib/-nostartfiles, switch to"
-echo "    the sysroot headers (so -lc finds sysroot/usr/lib/libc.a) and let the"
-echo "    gcc driver add crt1/crti/crtn."
+echo "    Note: userspace links at USERSPACE_BASE (0x10000000000) via the baked-in"
+echo "    -T axiome.ld.  The ELF loader maps segments at their p_vaddr and does"
+echo "    not relocate, so binaries must load in the user window."
