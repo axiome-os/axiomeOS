@@ -26,20 +26,28 @@
  * (0x00RRGGBB). Rounded rectangles, borders, text and backgrounds are drawn
  * natively — there is no embedded HTML engine.
  *
- * CSS subset implemented (enough for beautiful app UIs):
- *   selectors: tag, .class, #id, *, tag.class, descendant "A B", comma groups,
- *              pseudo :hover :active :focus
+ * CSS subset implemented:
+ *   selectors: tag, *, .class, #id, compounds (tag#id.a.b), descendant "A B",
+ *              child "A > B", comma groups,
+ *              pseudo :hover :active :focus :checked :disabled
+ *   cascade:   inline style > your sheet > built-in sheet; inside a sheet by
+ *              specificity, then source order. color, font-size, font-weight,
+ *              text-align and visibility inherit.
  *   properties: display(block/flex/none), flex-direction, justify-content,
- *               align-items, flex/gap, width/height (px/%/auto), min/max,
- *               margin, padding, background/background-color, color,
- *               border, border-radius, font-size, font-weight, text-align,
- *               opacity, visibility
- *   colors: #RGB #RRGGBB rgb(), named white/black/transparent + theme names
+ *               align-items, flex/flex-grow, gap, width/height (px/%/auto),
+ *               min-/max-width/height, margin, padding (1-4 values; margin
+ *               auto centres), background/background-color, color, border,
+ *               border-width, border-color, border-radius, font-size,
+ *               font-weight, text-align, opacity, visibility
+ *   colors: #RGB #RRGGBB rgb() rgba() (alpha 0 = transparent), common names
  *   units: px, %, auto
  *
- * Layout: block flow (vertical stack) + flexbox (row/column) with gap and
- *         flex-grow. Box model: content + padding + border + margin.
- *         Integer px arithmetic (no float), window is 620x420 fixed.
+ * HTML: nested elements, attributes, comments, <!DOCTYPE>, <style>, <br>,
+ *       <hr>, entities. Text wraps to the width of its box. There is no
+ *       inline flow: text and child elements stack as separate blocks.
+ *
+ * Layout: border-box; block flow + flexbox (row/column). Integer maths only.
+ *         No scrolling: content past the window edge is clipped.
  */
 
 #ifndef AXMUI_H
@@ -56,10 +64,10 @@
 
 /* ------------------------------------------------------------------ */
 /*  Limits                                                             */
-#define AXMUI_MAX_NODES      128
-#define AXMUI_MAX_RULES      64
-#define AXMUI_MAX_DECLS      8
-#define AXMUI_MAX_CHILDREN   32
+#define AXMUI_MAX_NODES      192
+#define AXMUI_MAX_RULES      96
+#define AXMUI_MAX_DECLS      16
+#define AXMUI_MAX_CHILDREN   32   /* unused: kept for source compatibility */
 #define AXMUI_TEXT_CAP       256
 #define AXMUI_CLASS_CAP      96
 #define AXMUI_ID_CAP         32
@@ -127,11 +135,13 @@ struct axmui_style {
     int radius;
     uint32_t bg;    /* 0x00RRGGBB ; 0xFFFFFFFF = transparent flag */
     uint32_t fg;
-    int font_size;  /* 8 or 16: maps to FONT_WIDTH/H */
+    int font_size;  /* px */
     int font_bold;
     int text_align;
     int opacity;    /* 0..100 */
     int visible;    /* 1 visible 0 invisible */
+    int min_h; int max_h;   /* -1 = unset */
+    int margin_auto_x;      /* centre horizontally */
 };
 
 /* ------------------------------------------------------------------ */
@@ -184,6 +194,9 @@ struct axmui_node {
     /* custom draw */
     axmui_draw_fn_t custom_draw;
     void *custom_data;
+
+    struct axmui_window *owner;
+    int scroll_x;                       /* horizontal scroll of an input */
 };
 
 /* ------------------------------------------------------------------ */
@@ -196,7 +209,8 @@ struct axmui_rule {
     char selector[96];
     struct axmui_decl decls[AXMUI_MAX_DECLS];
     int ndecls;
-    int pseudo; /* 0 none 1 hover 2 active 3 focus */
+    int pseudo; /* bitmask of pseudo classes used by the selector */
+    int weight; /* cascade order: origin, then specificity */
 };
 struct axmui_sheet {
     struct axmui_rule rules[AXMUI_MAX_RULES];
@@ -244,6 +258,13 @@ struct axmui_window {
        receives the keycode so apps can act on specific keys (Esc) only */
     axmui_key_callback_t on_key;
     void *on_key_data;
+
+    int req_w, req_h;          /* size passed to axmui_window_create */
+    int ua_nrules;             /* built-in rules at the front of sheet */
+    axmui_view_t *free_nodes;  /* destroyed nodes, ready for reuse */
+    unsigned generation;       /* bumped when set_html replaces the tree */
+    uint32_t layout_sig;       /* detects geometry changes between paints */
+    int kbd_focus;             /* focus moved by keyboard: show the ring */
 };
 
 struct axmui_app {
@@ -269,6 +290,12 @@ void axmui_view_set_class(axmui_view_t *v, const char *cls);
 void axmui_view_set_id(axmui_view_t *v, const char *id);
 void axmui_view_on_click(axmui_view_t *v, axmui_callback_t cb, void *ud);
 void axmui_view_on_input(axmui_view_t *v, axmui_callback_t cb, void *ud);
+void axmui_view_on_change(axmui_view_t *v, axmui_callback_t cb, void *ud); /* Enter in input, checkbox toggle */
+void axmui_view_destroy(axmui_view_t *v);   /* remove subtree and recycle its nodes */
+void axmui_view_set_checked(axmui_view_t *v, int checked);
+int  axmui_view_is_checked(axmui_view_t *v);
+void axmui_view_set_disabled(axmui_view_t *v, int disabled);
+void axmui_view_focus(axmui_view_t *v);
 void axmui_view_set_draw(axmui_view_t *v, axmui_draw_fn_t fn, void *ud);
 const char *axmui_view_get_value(axmui_view_t *v);
 const char *axmui_view_get_text(axmui_view_t *v);
@@ -284,6 +311,10 @@ int axmui_window_attach_axw(axmui_window_t *win,
                              struct axw_shm *shm,
                              int w, int h);
 void axmui_window_render(axmui_window_t *win);
+/* Request a full repaint. The setters above do this themselves; call it after
+   writing node fields directly or when custom-draw data changes. */
+void axmui_window_invalidate(axmui_window_t *win);
+void axmui_app_quit(axmui_app_t *a);
 axmui_app_t *axmui_app_create(void);
 void axmui_app_destroy(axmui_app_t *a);
 int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *prog);
