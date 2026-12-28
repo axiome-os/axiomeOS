@@ -143,7 +143,7 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	netconfig httpget ntpdate ping \
 	nslookup dig ifconfig fetch wget nc telnet arping traceroute \
 	kill kxtload kxtunload syslogd oobe date burn forkt \
-	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel \
+	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel axbrowser \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
