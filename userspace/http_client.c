@@ -367,8 +367,12 @@ int http_fetch(const char *url, const char *outfile)
         body += n;
     }
 
-    if (use_tls)
-        br_sslio_close(&r.ioc);
+    /*
+     * The server already closed the TCP connection (we detected EOF in the
+     * read loop above), so a TLS close_notify exchange would block waiting
+     * for a peer that will not respond.  Just close the socket; there is no
+     * application state left to protect.
+     */
     if (outfile)
         close(out);
     sock_close(fd);
