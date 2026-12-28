@@ -283,6 +283,7 @@ static void scan_applications(void)
 
     /* Persist the index so next startup is faster. */
     cache_write(st.st_mtime);
+    printf("axpanel: indexed %d applications from /Applications\n", g_napps);
 }
 
 static int menu_height(void)
