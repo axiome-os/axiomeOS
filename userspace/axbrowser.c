@@ -82,6 +82,16 @@ static const char *fetch(char *url, char *body, int *plain)
     static br_x509_trust_anchor *tas;
     static size_t ntas;
 
+    char ua[256];
+    {
+        struct utsname u;
+        if (uname(&u) == 0)
+            snprintf(ua, sizeof(ua), "axbrowser/1.0 (%s %s; %s)",
+                     u.sysname, u.release, u.machine);
+        else
+            snprintf(ua, sizeof(ua), "axbrowser/1.0");
+    }
+
     for (int hop = 0; hop < 6; hop++)
     {
         char host[128], path[256], req[512], line[URLN], loc[URLN];
@@ -109,8 +119,8 @@ static const char *fetch(char *url, char *body, int *plain)
         r.fd = fd;
         r.use_tls = tls;
         snprintf(req, sizeof(req),
-                 "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: axbrowser/1.0\r\n"
-                 "Connection: close\r\n\r\n", path, host);
+                 "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\n"
+                 "Connection: close\r\n\r\n", path, host, ua);
         if (tls)
         {
             if (!tas)
