@@ -136,6 +136,14 @@ Binaries/timeout             0755  0  0  f  bin:userspace/timeout.elf
 Binaries/journal             0755  0  0  f  bin:userspace/journal.elf
 Binaries/truncate            0755  0  0  f  bin:userspace/truncate.elf
 
+# Application bundles: /Applications/<name>.app/ contains Info.toml metadata
+# plus the executable (and optional Libraries/ and Resources/). axpanel
+# indexes this folder at startup and presents each bundle in its menu.
+Applications/                0755  0  0  d
+Applications/axbrowser.app/  0755  0  0  d
+Applications/axbrowser.app/Info.toml  0644  0  0  f  content:[app]\nname = "AxBrowser"\nexec = "axbrowser"\n
+Applications/axbrowser.app/axbrowser  0755  0  0  f  bin:userspace/axbrowser.elf
+
 # Shared C library, loaded by the kernel's dynamic linker when a binary has a
 # DT_NEEDED entry (see kernel/dynlink.c search paths). Libraries live under
 # /Libraries (the /Binaries layout used to hold it). A binary lists only

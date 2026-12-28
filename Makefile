@@ -408,7 +408,7 @@ ifeq ($(AXIOME_HOSTED),1)
 # passed as explicit paths; --as-needed drops unused ones from DT_NEEDED.
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 	@mkdir -p $(@D)
-	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $< $(LIB_AXW_OBJ) $(AXIOME_HOSTED_LIBS) $(LIB_TLS_SL)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $(filter %.o,$^) $(AXIOME_HOSTED_LIBS) $(LIB_TLS_SL)
 else
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
@@ -422,6 +422,14 @@ $(BUILD_DIR)/%_user.o: userspace/%.c $(USER_HEADERS)
 # fetch.c/wget.c #include http_client.c: make it an explicit prerequisite so
 # edits to the shared protocol engine relink those binaries.
 $(BUILD_DIR)/fetch_user.o $(BUILD_DIR)/wget_user.o: userspace/http_client.c
+
+# libtoml (TOML parser for /Applications/*.app Info.toml files).
+$(BUILD_DIR)/libtoml.o: userspace/libtoml.c $(USER_HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+# axpanel links libtoml to parse application bundle metadata.
+userspace/axpanel.elf: $(BUILD_DIR)/libtoml.o
 
 $(BUILD_DIR)/deploy/%.o: userspace/deploy/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)

@@ -9,6 +9,7 @@
 #include "axw-client.h"
 #include "axgui.h"
 #include "ft_font.h"
+#include "libtoml.h"
 #include "syscall.h"
 #include "stdio.h"
 #include "string.h"
@@ -21,6 +22,22 @@
 #define MENU_X 4
 #define MENU_W 240
 #define MENU_TOP 26
+
+/* Application bundles live under /Applications/<name>.app/.  Each bundle
+   contains Info.toml (metadata), an executable, optional Libraries/ and
+   Resources/.  axpanel indexes this folder at startup and caches the index. */
+#define MAX_APPS 64
+#define APP_CACHE "/System/Variable/run/apps.cache"
+
+struct app_entry {
+    char name[64];     /* display name from Info.toml [app].name */
+    char exec[256];    /* full path to executable: /Applications/foo.app/foo */
+    char icon[256];    /* full path to icon (Resources/...), or empty */
+    char bundle[256];  /* full path to the .app directory */
+};
+
+static struct app_entry g_apps[MAX_APPS];
+static int g_napps = 0;
 
 /* Palette (matches the old compositor topbar). */
 #define P_BAR    0x0F1722u
@@ -44,9 +61,6 @@ static int g_running = 1;
 static int g_menu_open = 0;
 static uint32_t g_prev_btn = 0;
 static int g_need_draw = 1;
-
-static char g_apps[16][64];
-static int g_napps = 0;
 
 /* Helper: draw text with FreeType if available, else fall back to the
    Terminus bitmap font. axterm keeps the bitmap path; axpanel uses TTF.
@@ -74,29 +88,201 @@ static int panel_line_height(void)
     return FONT_HEIGHT;
 }
 
-static void scan_apps(void)
+static int cache_mtime_match(void)
 {
-    struct vfs_dirent ents[40];
-    int n, i;
+    struct stat st;
+    if (stat("/Applications", &st) < 0)
+        return 0;
+    int fd = open(APP_CACHE, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    char magic[8];
+    long long cached_mtime = 0;
+    if (read(fd, magic, 8) != 8 || memcmp(magic, "AXAPPS  ", 8) != 0)
+    {
+        close(fd);
+        return 0;
+    }
+    if (read(fd, &cached_mtime, sizeof(cached_mtime)) != sizeof(cached_mtime))
+    {
+        close(fd);
+        return 0;
+    }
+    close(fd);
+    return cached_mtime == st.st_mtime;
+}
+
+static void cache_write(long long mtime)
+{
+    int fd = open(APP_CACHE, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0)
+        return;
+    char magic[8] = "AXAPPS  ";
+    write(fd, magic, 8);
+    write(fd, &mtime, sizeof(mtime));
+    int count = g_napps;
+    write(fd, &count, sizeof(count));
+    for (int i = 0; i < g_napps; i++)
+    {
+        write(fd, g_apps[i].name, sizeof(g_apps[i].name));
+        write(fd, g_apps[i].exec, sizeof(g_apps[i].exec));
+        write(fd, g_apps[i].icon, sizeof(g_apps[i].icon));
+        write(fd, g_apps[i].bundle, sizeof(g_apps[i].bundle));
+    }
+    close(fd);
+}
+
+static void cache_read(void)
+{
+    int fd = open(APP_CACHE, O_RDONLY);
+    if (fd < 0)
+        return;
+    char magic[8];
+    long long cached_mtime = 0;
+    if (read(fd, magic, 8) != 8 || memcmp(magic, "AXAPPS  ", 8) != 0)
+    {
+        close(fd);
+        return;
+    }
+    struct stat st;
+    if (stat("/Applications", &st) < 0 || cached_mtime != st.st_mtime)
+    {
+        close(fd);
+        return;
+    }
+    int count = 0;
+    if (read(fd, &count, sizeof(count)) != sizeof(count) || count < 0 || count > MAX_APPS)
+    {
+        close(fd);
+        return;
+    }
     g_napps = 0;
-    n = readdir("/Binaries", ents, 40);
+    for (int i = 0; i < count && g_napps < MAX_APPS; i++)
+    {
+        struct app_entry *e = &g_apps[g_napps++];
+        read(fd, e->name, sizeof(e->name));
+        read(fd, e->exec, sizeof(e->exec));
+        read(fd, e->icon, sizeof(e->icon));
+        read(fd, e->bundle, sizeof(e->bundle));
+    }
+    close(fd);
+}
+
+static void spawn_app(int index)
+{
+    if (index < 0 || index >= g_napps)
+        return;
+    struct app_entry *e = &g_apps[index];
+    char *argv[2];
+    argv[0] = e->exec;
+    argv[1] = 0;
+    sys_spawnve(e->exec, argv, 0);
+}
+
+static void scan_applications(void)
+{
+    struct stat st;
+    if (stat("/Applications", &st) < 0)
+    {
+        g_napps = 0;
+        return;
+    }
+
+    /* Try the cache first. */
+    if (cache_mtime_match())
+    {
+        cache_read();
+        if (g_napps > 0)
+            return;
+    }
+
+    g_napps = 0;
+    struct vfs_dirent ents[40];
+    int n = readdir("/Applications", ents, 40);
     if (n <= 0)
         return;
-    for (i = 0; i < n && g_napps < 16; i++)
+
+    for (int i = 0; i < n && g_napps < MAX_APPS; i++)
     {
         const char *nm = ents[i].name;
         if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0)))
             continue;
-        if (strcmp(nm, "init") == 0 || strcmp(nm, "syslogd") == 0 ||
-            strcmp(nm, "oobe") == 0 || strcmp(nm, "login") == 0 ||
-            strcmp(nm, "axwm") == 0 || strcmp(nm, "guixd") == 0 ||
-            strcmp(nm, "axlogin") == 0 || strcmp(nm, "axoobe") == 0 ||
-            strcmp(nm, "axpanel") == 0 || strcmp(nm, "evtest") == 0)
+        size_t len = strlen(nm);
+        if (len < 5 || strcmp(nm + len - 4, ".app") != 0)
             continue;
-        strncpy(g_apps[g_napps], nm, 63);
-        g_apps[g_napps][63] = 0;
+        if (ents[i].type != DT_DIR)
+            continue;
+
+        struct app_entry *e = &g_apps[g_napps];
+        snprintf(e->bundle, sizeof(e->bundle), "/Applications/%s", nm);
+
+        /* Parse Info.toml. */
+        char infopath[256];
+        snprintf(infopath, sizeof(infopath), "%s/Info.toml", e->bundle);
+        toml_entry_t toml[TOML_MAX_ENTRIES];
+        int tcount = toml_parse_file(infopath, toml, TOML_MAX_ENTRIES);
+        if (tcount < 0)
+        {
+            /* No Info.toml: fall back to using the bundle name as-is. */
+            strncpy(e->name, nm, sizeof(e->name) - 1);
+            e->name[sizeof(e->name) - 1] = 0;
+            /* Strip trailing .app for the display name. */
+            char *dot = strrchr(e->name, '.');
+            if (dot)
+                *dot = 0;
+            snprintf(e->exec, sizeof(e->exec), "%s/%s", e->bundle, nm);
+            e->exec[sizeof(e->exec) - 1] = 0;
+            e->icon[0] = 0;
+            g_napps++;
+            continue;
+        }
+
+        const char *name = toml_get_string(toml, tcount, "app", "name");
+        if (name && name[0])
+            strncpy(e->name, name, sizeof(e->name) - 1);
+        else
+        {
+            strncpy(e->name, nm, sizeof(e->name) - 1);
+            char *dot = strrchr(e->name, '.');
+            if (dot)
+                *dot = 0;
+        }
+        e->name[sizeof(e->name) - 1] = 0;
+
+        const char *exec_rel = toml_get_string(toml, tcount, "app", "exec");
+        if (exec_rel && exec_rel[0])
+            snprintf(e->exec, sizeof(e->exec), "%s/%s", e->bundle, exec_rel);
+        else
+            snprintf(e->exec, sizeof(e->exec), "%s/%s", e->bundle, nm);
+        e->exec[sizeof(e->exec) - 1] = 0;
+
+        const char *icon = toml_get_string(toml, tcount, "app", "icon");
+        if (icon && icon[0])
+            snprintf(e->icon, sizeof(e->icon), "%s/%s", e->bundle, icon);
+        else
+            e->icon[0] = 0;
+        e->icon[sizeof(e->icon) - 1] = 0;
+
+        /* Load bundled libraries immediately upon startup: touch each one so
+           the kernel can resolve them at exec time (they're not in the
+           standard /Libraries path). */
+        char *lib_paths[TOML_MAX_ARRAY];
+        int nlibs = toml_get_string_array(toml, tcount, "libraries", "paths",
+                                          lib_paths, TOML_MAX_ARRAY);
+        for (int j = 0; j < nlibs; j++)
+        {
+            char full[512];
+            snprintf(full, sizeof(full), "%s/%s", e->bundle, lib_paths[j]);
+            int lfd = open(full, O_RDONLY);
+            if (lfd >= 0)
+                close(lfd);
+        }
+
         g_napps++;
     }
+
+    /* Persist the index so next startup is faster. */
+    cache_write(st.st_mtime);
 }
 
 static int menu_height(void)
@@ -260,7 +446,7 @@ static void panel_paint(void)
         for (i = 0; i < g_napps; i++)
         {
             char entry[80];
-            snprintf(entry, sizeof(entry), "  %s", g_apps[i]);
+            snprintf(entry, sizeof(entry), "  %s", g_apps[i].name);
             panel_text(&g_fb, entry, 12, MENU_TOP + 4 + row++ * panel_line_height(),
                        P_FG, P_MENU);
         }
@@ -343,7 +529,7 @@ static void panel_click(int x, int y)
             if (idx == row++)
             {
                 panel_set_menu(0);
-                spawn_terminal(g_apps[i]);
+                spawn_app(i);
                 return;
             }
         }
@@ -453,7 +639,7 @@ int main(int argc, char **argv)
     else
         printf("axpanel: FreeType font loaded\n");
 
-    scan_apps();
+    scan_applications();
     printf("axpanel: panel surface %u registered\n", g_surf_id);
 
     while (g_running)
