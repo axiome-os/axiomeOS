@@ -451,7 +451,7 @@ MKFSAXFS2_ELF_OBJS := $(BUILD_DIR)/deploy/mkfs_axfs2.o \
 	$(BUILD_DIR)/deploy/axfs2_core/file.o
 
 ifeq ($(AXIOME_HOSTED),1)
-userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS)
+userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS) $(AXIOME_HOSTED_LIBS)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
@@ -462,7 +462,7 @@ userspace/axdeploy.elf: $(AXDEPLOY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 endif
 
 ifeq ($(AXIOME_HOSTED),1)
-userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS)
+userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS) $(AXIOME_HOSTED_LIBS)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
@@ -473,7 +473,7 @@ userspace/mkfs_vfat.elf: $(MKSFVFAT_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 endif
 
 ifeq ($(AXIOME_HOSTED),1)
-userspace/mcopy.elf: $(MCOPY_ELF_OBJS)
+userspace/mcopy.elf: $(MCOPY_ELF_OBJS) $(AXIOME_HOSTED_LIBS)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
@@ -484,7 +484,7 @@ userspace/mcopy.elf: $(MCOPY_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 endif
 
 ifeq ($(AXIOME_HOSTED),1)
-userspace/mmd.elf: $(MMD_ELF_OBJS)
+userspace/mmd.elf: $(MMD_ELF_OBJS) $(AXIOME_HOSTED_LIBS)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
@@ -495,7 +495,7 @@ userspace/mmd.elf: $(MMD_ELF_OBJS) $(CRT0_OBJ) $(LIBC_SL)
 endif
 
 ifeq ($(AXIOME_HOSTED),1)
-userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS)
+userspace/mkfs_axfs2.elf: $(MKFSAXFS2_ELF_OBJS) $(AXIOME_HOSTED_LIBS)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $^ $(AXIOME_HOSTED_LIBS)
 else
