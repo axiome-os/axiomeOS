@@ -143,12 +143,14 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	netconfig httpget ntpdate ping \
 	nslookup dig ifconfig fetch wget nc telnet arping traceroute \
 	kill kxtload kxtunload syslogd oobe date burn forkt \
-	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel axbrowser \
+	axterm evtest axinfo axlogin axoobe axdisplay-server axpanel \
 	pwd ps true false sleep test basename dirname rmdir clear nologin \
 	reboot poweroff hostname id env seq yes printf head tail wc grep \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
 	find uptime free which timeout journal truncate fault_test hog wdtest quotatest schedtest \
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
+# The browser lives in its own folder under userspace (userspace/browser/).
+BROWSER_ELF := userspace/browser/axbrowser.elf
 # In-OS deploy tool ELFs (userspace/<tool>.elf).
 DEPLOY_ELF_PROGS := axdeploy mkfs_vfat mcopy mmd mkfs_axfs2
 DEPLOY_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(DEPLOY_ELF_PROGS)))
@@ -281,9 +283,9 @@ ifeq ($(AXIOME_HOSTED),1)
 # partition by root_manifest.txt as Libraries/*.sl).  Linking is dynamic by
 # default: the gcc driver adds -lc which finds sysroot/usr/lib/libc.so.
 # Pass -static for a static binary.
-userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
+userspace: $(USER_ELFS) $(BROWSER_ELF) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 else
-userspace: $(USER_ELFS) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
+userspace: $(USER_ELFS) $(BROWSER_ELF) $(DEPLOY_ELFS) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 endif
 	@:
 
