@@ -1,0 +1,289 @@
+/*
+ * layout.c — geometry of elements for libaxweb.
+ */
+
+#include "layout/layout.h"
+
+#include "css/css.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+struct layout_ctx {
+    struct axw_layout *layout;
+    struct axw_font *font;
+    int width;            /* usable content width */
+    int pen_x, pen_y;     /* current position */
+    int line_h;           /* height of the line currently being built */
+    int pending_break;    /* flush the current line before next inline */
+    struct axw_box *line_first;   /* first box on the current line */
+    struct axw_box *line_last;    /* last box on the current line */
+};
+
+/* ------------------------------------------------------------------ */
+/* box helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+static struct axw_box *box_create(struct axw_node *node,
+                                  const struct axw_style *style)
+{
+    struct axw_box *b = calloc(1, sizeof(*b));
+    if (!b)
+        return NULL;
+    b->node = node;
+    b->style = style ? style : &ax_css_body_style;
+    b->color = b->style->color;
+    b->is_link = node && node->type == AXW_NODE_ELEMENT && node->tag &&
+                 !strcmp(node->tag, "a");
+    b->is_block = b->style->block;
+    b->is_hr = node && node->type == AXW_NODE_ELEMENT && node->tag &&
+               !strcmp(node->tag, "hr");
+    return b;
+}
+
+static void box_append(struct axw_box *parent, struct axw_box *child)
+{
+    if (!parent || !child)
+        return;
+    if (!parent->first_child) {
+        parent->first_child = child;
+    } else {
+        struct axw_box *c = parent->first_child;
+        while (c->next_sibling)
+            c = c->next_sibling;
+        c->next_sibling = child;
+    }
+}
+
+static void box_set_text(struct axw_box *b, const char *text)
+{
+    if (!b || !text)
+        return;
+    size_t len = strlen(text);
+    b->text = malloc(len + 1);
+    if (b->text)
+        memcpy(b->text, text, len + 1);
+}
+
+static void box_measure(struct axw_box *b, struct axw_font *font)
+{
+    if (!b || !font)
+        return;
+    if (b->text)
+        b->w = axw_font_text_width(font, b->text);
+    if (b->w <= 0)
+        b->w = 0;
+    b->h = axw_font_line_height(font);
+    if (b->is_hr) {
+        b->h = 1;
+        b->w = b->style ? 0 : 0; /* width set by caller */
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* line flushing                                                      */
+/* ------------------------------------------------------------------ */
+
+/* Commit the line currently being built: give every box on it its final y
+   (and height), advance the pen, and clear the line buffer. */
+static void flush_line(struct layout_ctx *ctx)
+{
+    if (!ctx->line_first)
+        return;
+    int line_y = ctx->pen_y;
+    int line_h = ctx->line_h;
+    for (struct axw_box *b = ctx->line_first; b; b = b->next_sibling) {
+        b->x = b->x; /* already set */
+        b->y = line_y;
+        b->h = line_h;
+    }
+    ctx->pen_y += line_h + 4; /* inter-line gap */
+    ctx->line_h = 0;
+    ctx->line_first = NULL;
+    ctx->line_last = NULL;
+    ctx->pen_x = 0;
+    ctx->pending_break = 0;
+}
+
+/* Add an inline box to the current line, wrapping if needed. */
+static void add_inline(struct layout_ctx *ctx, struct axw_box *b)
+{
+    if (!b)
+        return;
+    box_measure(b, ctx->font);
+    int space = ctx->pen_x > 0 ? 8 : 0; /* inter-word gap */
+    int need = ctx->pen_x + space + b->w;
+
+    if (ctx->pen_x > 0 && need > ctx->width) {
+        /* wrap to next line */
+        flush_line(ctx);
+        ctx->pen_x = 0;
+        need = b->w;
+        space = 0;
+    }
+
+    b->x = ctx->pen_x + space;
+    b->y = ctx->pen_y; /* provisional; fixed by flush_line */
+    if (b->h > ctx->line_h)
+        ctx->line_h = b->h;
+
+    /* link into line buffer */
+    if (!ctx->line_first)
+        ctx->line_first = b;
+    if (ctx->line_last)
+        ctx->line_last->next_sibling = b;
+    ctx->line_last = b;
+    b->next_sibling = NULL;
+
+    ctx->pen_x = b->x + b->w;
+}
+
+/* Start a new block line: flush pending line and reset pen x. */
+static void block_break(struct layout_ctx *ctx, int gap)
+{
+    flush_line(ctx);
+    ctx->pen_y += gap;
+    ctx->pen_x = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* recursive layout                                                   */
+/* ------------------------------------------------------------------ */
+
+static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
+                        struct axw_box *parent_box)
+{
+    if (!node)
+        return;
+
+    const struct axw_style *style = ax_css_style_for(node);
+
+    if (node->type == AXW_NODE_TEXT) {
+        if (!node->text)
+            return;
+        /* split text into words and lay out inline */
+        const char *s = node->text;
+        while (*s) {
+            while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+                s++;
+            if (!*s)
+                break;
+            const char *word_start = s;
+            while (*s && *s != ' ' && *s != '\t' && *s != '\n' && *s != '\r')
+                s++;
+            size_t wlen = (size_t)(s - word_start);
+            char *word = malloc(wlen + 1);
+            if (!word)
+                break;
+            memcpy(word, word_start, wlen);
+            word[wlen] = 0;
+            struct axw_box *wb = box_create(node, style);
+            if (wb) {
+                box_set_text(wb, word);
+                wb->color = style->color;
+                wb->is_link = node->parent && node->parent->type == AXW_NODE_ELEMENT &&
+                              node->parent->tag && !strcmp(node->parent->tag, "a");
+                add_inline(ctx, wb);
+            }
+            free(word);
+        }
+        return;
+    }
+
+    /* element */
+    struct axw_box *ebox = box_create(node, style);
+    if (!ebox)
+        return;
+    if (parent_box)
+        box_append(parent_box, ebox);
+    else
+        box_append(ctx->layout->root, ebox);
+
+    if (!strcmp(node->tag, "br")) {
+        block_break(ctx, 0);
+        return;
+    }
+    if (!strcmp(node->tag, "hr")) {
+        flush_line(ctx);
+        ebox->x = 0;
+        ebox->y = ctx->pen_y;
+        ebox->w = ctx->width;
+        ebox->h = 1;
+        ebox->color = 0x2B3B55u; /* C_TAB */
+        ctx->pen_y += 14;
+        return;
+    }
+
+    int is_block = style->block;
+    int heading = style->heading_level;
+
+    if (is_block) {
+        block_break(ctx, style->top_margin_px);
+    }
+
+    /* layout children */
+    for (struct axw_node *c = node->first_child; c; c = c->next_sibling)
+        layout_node(ctx, c, ebox);
+
+    if (is_block) {
+        /* size the block box to its content */
+        /* (height tracked via pen_y movement; approximate) */
+        block_break(ctx, style->bottom_margin_px);
+    }
+
+    if (heading) {
+        ebox->color = style->color;
+    }
+}
+
+struct axw_layout *ax_layout_build(struct axw_document *doc, struct axw_font *font,
+                                   int width)
+{
+    if (!doc || !doc->root || !font || width <= 0)
+        return NULL;
+    struct axw_layout *layout = calloc(1, sizeof(*layout));
+    if (!layout)
+        return NULL;
+    layout->root = box_create(NULL, &ax_css_body_style);
+    if (!layout->root) { free(layout); return NULL; }
+
+    struct layout_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.layout = layout;
+    ctx.font = font;
+    ctx.width = width - 2 * AXWEB_LAYOUT_PAD_X;
+    ctx.pen_x = AXWEB_LAYOUT_PAD_X;
+    ctx.pen_y = 0;
+
+    for (struct axw_node *c = doc->root->first_child; c; c = c->next_sibling)
+        layout_node(&ctx, c, layout->root);
+
+    flush_line(&ctx);
+    layout->width = width;
+    layout->height = ctx.pen_y;
+    return layout;
+}
+
+void ax_layout_free(struct axw_layout *layout)
+{
+    if (!layout)
+        return;
+    /* free boxes tree */
+    struct axw_box *n = layout->root->first_child;
+    while (n) {
+        struct axw_box *next = n->next_sibling;
+        struct axw_box *child = n->first_child;
+        while (child) {
+            struct axw_box *cnext = child->next_sibling;
+            free(child->text);
+            free(child);
+            child = cnext;
+        }
+        free(n->text);
+        free(n);
+        n = next;
+    }
+    free(layout->root->text);
+    free(layout->root);
+    free(layout);
+}

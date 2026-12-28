@@ -149,15 +149,15 @@ USER_PROGS := init hello cat echo sh ls mkdir cp mv rm touch whoami uname \
 	sort uniq cut tr tee xargs cmp stat du df mount umount ln readlink \
 	find uptime free which timeout journal truncate fault_test hog wdtest quotatest schedtest \
 USER_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(USER_PROGS)))
-# The browser lives in its own folder under userspace (userspace/browser/).
-BROWSER_ELF := userspace/browser/axbrowser.elf
+# The browser UI lives in its own folder under userspace (userspace/axbrowser/).
+BROWSER_ELF := userspace/axbrowser/axbrowser.elf
 # In-OS deploy tool ELFs (userspace/<tool>.elf).
 DEPLOY_ELF_PROGS := axdeploy mkfs_vfat mcopy mmd mkfs_axfs2
 DEPLOY_ELFS := $(addprefix userspace/,$(addsuffix .elf,$(DEPLOY_ELF_PROGS)))
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
-	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
+	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libaxweb -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
 	-I userspace/libtls/inc -I userspace/libtls/axiome
@@ -234,6 +234,10 @@ TLS_CFLAGS := $(USER_BASE_CFLAGS) \
 
 LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
 
+# libaxweb — the portable browser engine (userspace/libaxweb/*/).
+LIB_AXWEB_SRCS := $(shell find userspace/libaxweb -name '*.c')
+LIB_AXWEB_OBJS := $(patsubst userspace/libaxweb/%.c,$(BUILD_DIR)/libaxweb/%.o,$(LIB_AXWEB_SRCS))
+
 AXMUI_SRCS := userspace/axmui/axmui.c
 AXMUI_OBJS := $(patsubst userspace/axmui/%.c, $(BUILD_DIR)/axmui/%.o, $(AXMUI_SRCS))
 FT_FONT_OBJ := $(BUILD_DIR)/axmui/ft_font.o
@@ -244,7 +248,7 @@ FT_CFLAGS := $(USER_BASE_CFLAGS) -DFT_CONFIG_MODULES_H='<freetype/config/ftmodul
 
 USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-fno-stack-protector -fPIC -mcmodel=small -O2 -g -pipe \
-	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
+	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libaxweb -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
 	-I userspace/libtls/inc -I userspace/libtls/axiome
@@ -258,7 +262,7 @@ USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 ifeq ($(findstring axiome,$(CROSS_PREFIX)),axiome)
 AXIOME_HOSTED := 1
 USER_BASE_CFLAGS := -mcmodel=large -mno-red-zone -fno-builtin -fno-stack-protector \
-	-O2 -g -pipe -Wall -Wextra -I userspace -I userspace/libc -I userspace/libaxw \
+	-O2 -g -pipe -Wall -Wextra -I userspace -I userspace/libaxweb -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
 	-I userspace/libtls/inc -I userspace/libtls/axiome
@@ -304,6 +308,10 @@ $(BUILD_DIR)/libc_setjmp.o: userspace/libc/setjmp.S $(USER_HEADERS)
 $(LIB_AXW_OBJ): userspace/libaxw/axw-client.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -I userspace/libaxw -c $< -o $@
+
+$(LIB_AXWEB_OBJS): $(BUILD_DIR)/libaxweb/%.o: userspace/libaxweb/%.c $(USER_HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(AXMUI_OBJS): $(BUILD_DIR)/axmui/%.o: userspace/axmui/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
@@ -417,8 +425,24 @@ ifeq ($(AXIOME_HOSTED),1)
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $(filter %.o,$^) $(AXIOME_HOSTED_LIBS) $(LIB_TLS_SL)
+
+# axbrowser links the portable libaxweb engine objects in addition to the
+# usual shared libraries.
+userspace/axbrowser/axbrowser.elf: $(BUILD_DIR)/axbrowser/axbrowser_user.o \
+	$(LIB_AXWEB_OBJS) $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) \
+	$(LIB_FREETYPE_SL) $(LIB_TLS_SL)
+	@mkdir -p $(@D)
+	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $(filter %.o,$^) \
+		$(AXIOME_HOSTED_LIBS) $(LIB_TLS_SL)
 else
 userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL) $(LIB_TLS_SL) $(LIB_AXW_OBJ)
+	@mkdir -p $(@D)
+	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
+		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
+
+userspace/axbrowser/axbrowser.elf: $(BUILD_DIR)/axbrowser/axbrowser_user.o \
+	$(LIB_AXWEB_OBJS) $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) \
+	$(LIB_FREETYPE_SL) $(LIB_TLS_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^

@@ -9,8 +9,8 @@ ovmf_vars.fd
 *.img
 
 # ELF binaries (userspace, built from sources)
-userspace/*.elf
-userspace/*.sl
+*.elf
+*.sl
 
 # Editor/OS files
 *.swp
