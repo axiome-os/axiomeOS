@@ -1,22 +1,19 @@
 #ifndef AXIOME_FREESTANDING_SETJMP_H
 #define AXIOME_FREESTANDING_SETJMP_H
 
-/* Freestanding stub for setjmp.h. axiomeOS userspace has no setjmp.
-   ft_setjmp returns 0 (no error recovery); ft_longjmp aborts. Sufficient
-   for normal glyph loading. */
-typedef struct { volatile long __jb[16]; } jmp_buf;
+/* jmp_buf is an array type that decays to a pointer when passed to
+   setjmp/longjmp. Must match userspace/libc/setjmp.h. */
+typedef long jmp_buf[16];
 
-static inline int setjmp(volatile jmp_buf *b)
-{
-    (void)b;
-    return 0;
-}
-
-static inline void longjmp(volatile jmp_buf *b, int v)
-{
-    (void)b;
-    (void)v;
-    __builtin_unreachable();
-}
-
+#ifdef __cplusplus
+extern "C" {
 #endif
+
+__attribute__((returns_twice)) int setjmp(jmp_buf env);
+__attribute__((noreturn)) void longjmp(jmp_buf env, int val);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AXIOME_FREESTANDING_SETJMP_H */

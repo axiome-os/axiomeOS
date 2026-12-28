@@ -15,6 +15,7 @@
 #define TABS 6
 #define HIST 8
 #define TOP 66 /* tab strip 30 + toolbar 36 */
+#define FONT_MAX 16 /* max fonts in a fallback list */
 
 #define C_PAGE 0x101418u
 #define C_STRIP 0x0F1722u
@@ -34,7 +35,8 @@ struct item {
     int x, y, w, h;
     uint32_t color;
     const char *text, *href; /* text == 0: horizontal rule */
-    struct ft_font *font;
+    struct ft_font **fonts;  /* fallback list, priority order */
+    int nfonts;
 };
 
 static struct tab tabs[TABS];
@@ -42,7 +44,12 @@ static int ntabs, cur;
 static struct item items[ITEMS];
 static int nitems, pooln, page_h;
 static char pool[POOLN];
-static struct ft_font *f_body, *f_bold, *f_head;
+/* Loaded fonts, highest priority first. Put emoji/symbol fonts (Twemoji)
+   ahead of the basic UI fonts so their glyphs take precedence. */
+static struct ft_font *g_body[FONT_MAX];
+static int g_nbody, g_body_lh;  /* body text @16px */
+static struct ft_font *g_head[FONT_MAX];
+static int g_nhead, g_head_lh;  /* headings @24px */
 static struct axgui_fb fb;
 static struct axw_shm *shm;
 static struct axw_surface *surf;
@@ -205,13 +212,14 @@ static void para_break(int gap)
     space = 0;
 }
 
-static void add_item(const char *text, int x, int w, int h, uint32_t color)
+static void add_item(const char *text, int x, int w, int h, uint32_t color,
+                     struct ft_font **fonts, int nfonts)
 {
     if (nitems >= ITEMS) return;
     struct item *it = &items[nitems++];
     it->x = x; it->y = py; it->w = w; it->h = h; it->color = color;
     it->text = text; it->href = href;
-    it->font = head ? f_head : bold ? f_bold : f_body;
+    it->fonts = fonts; it->nfonts = nfonts;
 }
 
 static void flush_word(void)
@@ -219,13 +227,18 @@ static void flush_word(void)
     if (!wn) return;
     word[wn] = 0;
     wn = 0;
-    struct ft_font *f = head ? f_head : bold ? f_bold : f_body;
-    int w = ft_font_text_width(f, word), h = ft_font_line_height(f);
-    if (pen && space) pen += ft_font_text_width(f, " ");
-    if (pen && pen + w > W && !pre) para_break(0);
-    add_item(keep(word), L + pen, w, h, href ? C_LINK : C_FG);
+    struct ft_font **fonts = head ? g_head : g_body;
+    int nfonts = head ? g_nhead : g_nbody;
+    int w = ft_font_text_width_fallback(fonts, nfonts, word);
+    int h = ft_font_fallback_line_height(fonts, nfonts);
+    if (pen && space)
+        pen += ft_font_text_width_fallback(fonts, nfonts, " ");
+    if (pen && pen + w > W && !pre)
+        para_break(0);
+    add_item(keep(word), L + pen, w, h, href ? C_LINK : C_FG, fonts, nfonts);
     pen += w;
-    if (h > lineh) lineh = h;
+    if (h > lineh)
+        lineh = h;
     space = gapped = 0;
 }
 
@@ -352,7 +365,7 @@ static void layout(void)
                 bold = !close;
             else if (!strcmp(tag, "br"))
             {
-                if (!pen) py += ft_font_line_height(f_body);
+                if (!pen) py += g_body_lh;
                 para_break(0);
             }
             else if (!strcmp(tag, "img"))
@@ -372,7 +385,7 @@ static void layout(void)
                 if (!close && !strcmp(tag, "li")) { put("•"); flush_word(); space = 1; }
                 if (!strcmp(tag, "hr"))
                 {
-                    add_item(0, L, W, 1, C_TAB);
+                    add_item(0, L, W, 1, C_TAB, g_body, g_nbody);
                     py += 14;
                 }
             }
@@ -389,8 +402,10 @@ static void layout(void)
             if (in_title) { if (tn && tn < 62) t->title[tn++] = ' '; continue; }
             flush_word();
             if (!pre) space = 1;
-            else if (c == '\n') { if (!pen) py += ft_font_line_height(f_body); para_break(0); }
-            else if (c != '\r') pen += ft_font_text_width(f_body, c == '\t' ? "    " : " ");
+            else if (c == '\n') { if (!pen) py += g_body_lh; para_break(0); }
+            else if (c != '\r')
+                pen += ft_font_text_width_fallback(g_body, g_nbody,
+                                                   c == '\t' ? "    " : " ");
             continue;
         }
         else
@@ -412,7 +427,7 @@ static void layout(void)
 
 static void text(const char *s, int x, int y, uint32_t color)
 {
-    ft_font_draw_text(f_body, &fb, s, x, y, color, 0);
+    ft_font_draw_text_fallback(g_body, g_nbody, &fb, s, x, y, color, 0);
 }
 
 static int tab_w(void)
@@ -444,7 +459,8 @@ static void paint(void)
         int y = TOP + it->y - t->scroll;
         if (y + it->h < TOP || y >= (int)fb.h) continue;
         if (!it->text) { axgui_fill(&fb, it->x, y, it->w, 1, it->color); continue; }
-        ft_font_draw_text(it->font, &fb, it->text, it->x, y, it->color, 0);
+        ft_font_draw_text_fallback(it->fonts, it->nfonts, &fb, it->text,
+                                   it->x, y, it->color, 0);
         if (it->href) axgui_fill(&fb, it->x, y + it->h - 2, it->w, 1, C_ACC);
     }
     if (max)
@@ -474,12 +490,13 @@ static void paint(void)
     axgui_fill(&fb, 44, 35, aw, 26, typing ? C_ACC : C_TAB);
     axgui_fill(&fb, 45, 36, aw - 2, 24, C_STRIP);
     const char *s = typing ? addr : t->url;
-    int off = typing ? ft_font_text_width(f_body, s) - (aw - 24) : 0;
+    int off = typing ? ft_font_text_width_fallback(g_body, g_nbody, s) - (aw - 24) : 0;
     if (off < 0) off = 0;
     clip(52, 44 + aw - 6);
     text(s, 52 - off, 39, C_FG);
     if (typing)
-        axgui_fill(&fb, 53 - off + ft_font_text_width(f_body, s), 40, 2, 16, C_LINK);
+        axgui_fill(&fb, 53 - off + ft_font_text_width_fallback(g_body, g_nbody, s),
+                   40, 2, 16, C_LINK);
     fb.clip_on = 0;
     if (pending) axgui_fill(&fb, 0, TOP - 2, (int)fb.w / 2, 2, C_LINK);
 }
@@ -697,17 +714,78 @@ static int on_event(struct axw_display *d, uint32_t from, uint16_t op,
     return 0;
 }
 
+/* Load every font we want the browser to use, highest priority first.
+   Emoji/symbol fonts (Twemoji) go first so their glyphs take precedence
+   over the basic UI fonts (DejaVuSans/Roboto). Missing fonts are skipped
+   instead of aborting the browser. */
+static void load_fonts(void)
+{
+    static const char *body_paths[] = {
+        "/System/Fonts/DejaVuSans.ttf",
+        "/System/Fonts/Twemoji.Mozilla.ttf", /* emoji fallback */
+        "/System/Fonts/Roboto-Bold.ttf",
+    };
+    static const int body_sizes[] = {16, 16, 16};
+    static const char *head_paths[] = {
+        "/System/Fonts/Roboto-Bold.ttf",
+        "/System/Fonts/Twemoji.Mozilla.ttf",
+    };
+    static const int head_sizes[] = {24, 24};
+
+    g_nbody = 0;
+    for (size_t i = 0;
+         i < sizeof(body_paths) / sizeof(body_paths[0]) && g_nbody < FONT_MAX;
+         i++)
+    {
+        struct ft_font *f = ft_font_load(body_paths[i], body_sizes[i]);
+        if (f)
+        {
+            g_body[g_nbody++] = f;
+            printf("axbrowser: loaded font %s (%dpx)\n", body_paths[i],
+                   body_sizes[i]);
+        }
+        else
+            printf("axbrowser: failed to load font %s\n", body_paths[i]);
+    }
+    g_nhead = 0;
+    for (size_t i = 0;
+         i < sizeof(head_paths) / sizeof(head_paths[0]) && g_nhead < FONT_MAX;
+         i++)
+    {
+        struct ft_font *f = ft_font_load(head_paths[i], head_sizes[i]);
+        if (f)
+        {
+            g_head[g_nhead++] = f;
+            printf("axbrowser: loaded font %s (%dpx)\n", head_paths[i],
+                   head_sizes[i]);
+        }
+        else
+            printf("axbrowser: failed to load font %s\n", head_paths[i]);
+    }
+
+    g_body_lh = ft_font_fallback_line_height(g_body, g_nbody);
+    g_head_lh = ft_font_fallback_line_height(g_head, g_nhead);
+}
+
+static void unload_fonts(void)
+{
+    for (int i = 0; i < g_nbody; i++)
+        ft_font_free(g_body[i]);
+    for (int i = 0; i < g_nhead; i++)
+        ft_font_free(g_head[i]);
+    g_nbody = g_nhead = 0;
+}
+
 int main(int argc, char **argv)
 {
     int fd = axw_connect("/devices/axw0");
     if (fd < 0) fd = axw_connect("/Devices/axw0");
     struct axw_display *disp = fd < 0 ? 0 : axw_display_create(fd);
-    f_body = ft_font_load("/System/Fonts/DejaVuSans.ttf", 16);
-    f_bold = ft_font_load("/System/Fonts/Roboto-Bold.ttf", 16);
-    f_head = ft_font_load("/System/Fonts/Roboto-Bold.ttf", 24);
-    if (!disp || !f_body || !f_bold || !f_head)
+    load_fonts();
+    if (!disp || g_nbody == 0 || g_nhead == 0)
     {
         printf("axbrowser: no display or fonts\n");
+        unload_fonts();
         return 1;
     }
     axw_display_set_event_handler(disp, on_event, 0);
@@ -715,7 +793,11 @@ int main(int argc, char **argv)
     struct axw_compositor *comp = reg ? axw_registry_bind_compositor(reg) : 0;
     shm = reg ? axw_registry_bind_shm(reg) : 0;
     surf = comp && shm ? axw_compositor_create_surface(comp) : 0;
-    if (!surf) return 1;
+    if (!surf)
+    {
+        unload_fonts();
+        return 1;
+    }
     sid = axw_surface_id(surf);
 
     new_tab();
@@ -742,5 +824,6 @@ int main(int argc, char **argv)
     axw_buffer_destroy(buf);
     shm_destroy(shmid);
     axw_display_destroy(disp);
+    unload_fonts();
     return 0;
 }

@@ -163,6 +163,7 @@ System/Fonts/DejaVuSansMono.ttf  0644  0  0  f  bin:resources/fonts/DejaVuSansMo
 System/Fonts/DejaVuSans.ttf  0644  0  0  f  bin:resources/fonts/DejaVuSans.ttf
 System/Fonts/Roboto-Regular.ttf  0644  0  0  f  bin:resources/fonts/Roboto-Regular.ttf
 System/Fonts/Roboto-Bold.ttf  0644  0  0  f  bin:resources/fonts/Roboto-Bold.ttf
+System/Fonts/Twemoji.Mozilla.ttf 0644  0  0  f bin:resources/fonts/Twemoji.Mozilla.ttf
 
 # TLS root certificate authorities (Mozilla's cacert.pem) used by fetch/wget
 # to verify HTTPS server certificates. Loaded at runtime by tls_pem.c.

@@ -54,7 +54,7 @@
 /* Not provided by axiomeOS libc: stub via our setjmp.h. */
 #include <setjmp.h>
 #define ft_jmp_buf     jmp_buf
-#define ft_longjmp(b, v) longjmp(&(b), v)
-#define ft_setjmp( b ) setjmp( &(b) )
+#define ft_longjmp(b, v) longjmp((b), (v))
+#define ft_setjmp( b ) setjmp( (b) )
 
 #endif

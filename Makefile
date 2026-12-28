@@ -177,7 +177,9 @@ LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/syscall.c userspace/libc/signal.c \
 	userspace/libc/time.c userspace/libc/getopt.c userspace/libc/fnmatch.c \
 	userspace/libc/utf8.c
+LIBC_S_ASM := userspace/libc/setjmp.S
 LIBC_OBJS := $(patsubst userspace/libc/%.c, $(BUILD_DIR)/libc_%.o, $(LIBC_SRCS))
+LIBC_OBJS += $(BUILD_DIR)/libc_setjmp.o
 LIBC_SL := userspace/libc.sl
 
 # Deployment library sources (json, tar, deploylib, gpt, mkfs_vfat,
@@ -269,7 +271,7 @@ USER_LD := $(CC)
 # GUI shared libraries are passed as explicit file paths (gcc can't find
 # .sl files with -l).  --as-needed (added at the link rule) keeps DT_NEEDED
 # limited to the libraries the program actually consumes.
-AXIOME_HOSTED_LIBS := $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
+AXIOME_HOSTED_LIBS := $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) $(LIB_FREETYPE_SL)
 else
 USER_LD := $(LD)
 endif
@@ -290,6 +292,10 @@ $(BUILD_DIR)/user_crt0.o: userspace/libc/crt0.c $(USER_HEADERS)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/libc_%.o: userspace/libc/%.c $(USER_HEADERS)
+	@mkdir -p $(@D)
+	$(CC) $(LIBC_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/libc_setjmp.o: userspace/libc/setjmp.S $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(LIBC_CFLAGS) -c $< -o $@
 
