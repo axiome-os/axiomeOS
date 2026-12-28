@@ -693,8 +693,8 @@ int main(int argc, char **argv)
     if (fd < 0) fd = axw_connect("/Devices/axw0");
     struct axw_display *disp = fd < 0 ? 0 : axw_display_create(fd);
     f_body = ft_font_load("/System/Fonts/DejaVuSans.ttf", 16);
-    f_bold = ft_font_load("/System/Fonts/DejaVuSans-Bold.ttf", 16);
-    f_head = ft_font_load("/System/Fonts/DejaVuSans-Bold.ttf", 24);
+    f_bold = ft_font_load("/System/Fonts/Roboto-Bold.ttf", 16);
+    f_head = ft_font_load("/System/Fonts/Roboto-Bold.ttf", 24);
     if (!disp || !f_body || !f_bold || !f_head)
     {
         printf("axbrowser: no display or fonts\n");
