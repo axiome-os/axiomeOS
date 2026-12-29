@@ -11,6 +11,8 @@ ovmf_vars.fd
 # ELF binaries (userspace, built from sources)
 *.elf
 *.sl
+userspace/axbrowser/axbrowser_linux
+*_asan
 
 # Editor/OS files
 *.swp

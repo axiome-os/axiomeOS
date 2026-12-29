@@ -64,8 +64,8 @@ struct aw_font *aw_font_load(const char *path, int size_px);
 /* Release a font. */
 void aw_font_free(struct aw_font *font);
 
-/* Return the underlying font handle (opaque to callers; the text module
-   casts it to struct ft_font * for fallback measuring/drawing). */
+/* Return the underlying font handle (platform-specific: FT_Face on Linux,
+   struct ft_font * on axiomeOS). */
 void *aw_font_handle(struct aw_font *font);
 
 /* Measure UTF-8 text width in pixels. */
@@ -79,6 +79,11 @@ int aw_font_line_height(struct aw_font *font);
 int aw_font_draw_text(struct aw_font *font, struct aw_surface *surf,
                       const char *utf8, int x, int y, uint32_t fg);
 
+/* Get the surface clip rect. Returns 1 if clipping is on, 0 if off.
+   When on, x0/y0/x1/y1 are filled with the inclusive-exclusive clip rect. */
+int aw_surface_get_clip(struct aw_surface *surf,
+                        int *x0, int *y0, int *x1, int *y1);
+
 /* ---- time ------------------------------------------------------------ */
 
 uint64_t aw_time_now_ms(void);
@@ -90,6 +95,10 @@ void aw_msleep(uint64_t ms);
    Writes the body (NUL-terminated) into `out` (capacity `cap` bytes,
    including the NUL). Returns 0 on success, -1 on failure. */
 int aw_http_get(const char *url, char *out, size_t cap);
+
+/* Get the platform User-Agent string. Writes into `out` (cap `cap`),
+   including the NUL. Returns 0 on success, -1 on failure. */
+int platform_get_user_agent(char *out, size_t cap);
 
 /* ---- input events ---------------------------------------------------- */
 
@@ -124,5 +133,14 @@ int aw_window_dispatch(struct aw_window *win);
 /* ---- logging --------------------------------------------------------- */
 
 void aw_log(const char *fmt, ...) __attribute__((format (printf, 1, 2)));
+
+/* ---- Linux platform lifecycle ---------------------------------------- */
+
+/* Initialise platform globals (curl, event state). Call before
+   aw_window_create. Returns 0 on success. */
+int platform_linux_init(void);
+
+/* Clean up platform globals. Call after all windows are destroyed. */
+void platform_linux_cleanup(void);
 
 #endif /* AXWEB_PLATFORM_H */

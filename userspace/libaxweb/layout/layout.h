@@ -1,7 +1,7 @@
 #ifndef AXWEB_LAYOUT_H
 #define AXWEB_LAYOUT_H
 
-#include "html/html.h"
+#include "dom/dom.h"
 #include "text/text.h"
 
 #include <stdint.h>
@@ -20,13 +20,14 @@
 struct axw_box {
     int x, y;           /* position within the layout's content area */
     int w, h;           /* size */
-    struct axw_node *node;       /* owning DOM node */
+    struct axw_dom_node *node;       /* owning DOM node */
     const struct axw_style *style;
     char *text;           /* laid-out line of text (leaf inline boxes) */
     uint32_t color;       /* resolved text colour */
     int is_link;          /* underline under this box */
     int is_block;         /* block-level box */
     int is_hr;            /* horizontal rule */
+    int is_button;        /* button element box */
     struct axw_box *first_child;
     struct axw_box *next_sibling;
 };
@@ -37,8 +38,10 @@ struct axw_layout {
     int height;             /* total content height */
 };
 
-/* Lay out `doc` within `width` pixels. Returns NULL on failure. */
-struct axw_layout *ax_layout_build(struct axw_document *doc, struct axw_font *font,
+/* Lay out `doc` (a DOM document) within `width` pixels. Returns NULL on
+   failure. */
+struct axw_layout *ax_layout_build(struct axw_dom_document *doc,
+                                   struct axw_font *font,
                                    int width);
 
 /* Free a layout and all its boxes. */

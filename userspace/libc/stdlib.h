@@ -17,6 +17,8 @@ double strtod(const char *nptr, char **endptr);
 void qsort(void *base, size_t nmemb, size_t size,
            int (*compar)(const void *, const void *));
 void abort(void);
+/* alloca() — stack allocation, maps to GCC builtin. */
+#define alloca(size) __builtin_alloca(size)
 void exit(int status);
 char *getenv(const char *name);
 int setenv(const char *name, const char *value, int overwrite);

@@ -1,0 +1,78 @@
+# Makefile.linux — build axbrowser + libaxweb for Linux (SDL2 + freetype2 + libcurl)
+#
+#   make -f Makefile.linux          # build axbrowser
+#   make -f Makefile.linux run      # build and run
+#   make -f Makefile.linux clean    # remove build output
+
+REPO_ROOT := $(realpath .)
+BUILD_DIR := $(REPO_ROOT)/build/linux
+
+CC  ?= gcc
+CXX ?= g++
+
+SDL_CFLAGS   := $(shell pkg-config --cflags sdl2)
+SDL_LIBS     := $(shell pkg-config --libs sdl2)
+FT_CFLAGS    := $(shell pkg-config --cflags freetype2)
+FT_LIBS      := $(shell pkg-config --libs freetype2)
+CURL_CFLAGS  := $(shell pkg-config --libs libcurl | sed 's/-l//;s/-L//g') # cflags only
+CURL_LIBS    := $(shell pkg-config --libs libcurl)
+
+# pkg-config --cflags libcurl returns nothing useful; get include dir manually
+CURL_INC     := -I/usr/include/x86_64-linux-gnu -isystem /usr/include/mit-krb5 \
+                -isystem /usr/include/p11-kit-1
+
+CFLAGS := -O2 -g -Wall -Wextra -std=gnu11 \
+          -I$(REPO_ROOT)/userspace \
+          -I$(REPO_ROOT)/userspace/libaxweb \
+          -I$(REPO_ROOT)/userspace/libquickjs \
+          $(SDL_CFLAGS) $(FT_CFLAGS)
+
+LDLIBS := $(SDL_LIBS) $(FT_LIBS) $(CURL_LIBS) -lm -lpthread
+
+# libaxweb engine sources (Linux: use text_linux.c instead of text.c)
+LIB_AXWEB_SRCS := \
+	userspace/libaxweb/css/css.c \
+	userspace/libaxweb/dom/dom.c \
+	userspace/libaxweb/html/html.c \
+	userspace/libaxweb/layout/layout.c \
+	userspace/libaxweb/net/net.c \
+	userspace/libaxweb/paint/paint.c \
+	userspace/libaxweb/platform/platform_linux.c \
+	userspace/libaxweb/text/text_linux.c \
+	userspace/libaxweb/js/js_bindings.c
+
+# quickjs-ng engine sources
+LIB_QUICKJS_SRCS := \
+	userspace/libquickjs/quickjs.c \
+	userspace/libquickjs/libregexp.c \
+	userspace/libquickjs/libunicode.c \
+	userspace/libquickjs/dtoa.c
+
+LIB_AXWEB_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(LIB_AXWEB_SRCS))
+LIB_QUICKJS_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(LIB_QUICKJS_SRCS))
+
+AXBROWSER_OBJ := $(BUILD_DIR)/userspace/axbrowser/axbrowser_linux.o
+AXBROWSER_ELF := $(REPO_ROOT)/userspace/axbrowser/axbrowser_linux
+
+.PHONY: all clean run
+
+all: $(AXBROWSER_ELF)
+
+$(BUILD_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(AXBROWSER_OBJ): userspace/axbrowser/axbrowser_linux.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(AXBROWSER_ELF): $(LIB_AXWEB_OBJS) $(LIB_QUICKJS_OBJS) $(AXBROWSER_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -o $@ $(LIB_AXWEB_OBJS) $(LIB_QUICKJS_OBJS) $(AXBROWSER_OBJ) $(LDLIBS)
+
+run: $(AXBROWSER_ELF)
+	$(AXBROWSER_ELF) "$(URL)"
+
+clean:
+	rm -rf $(BUILD_DIR)
+	rm -f $(AXBROWSER_ELF)

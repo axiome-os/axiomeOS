@@ -6,6 +6,10 @@
 typedef long time_t;
 typedef long suseconds_t;
 
+/* Clock IDs (POSIX). */
+#define CLOCK_MONOTONIC 1
+#define CLOCK_REALTIME  0
+
 /* A host build (the libc unit tests compile this header with the system
    preprocessor) may already have pulled in the platform's definitions via
    <sys/types.h>. Those guards are BSD/macOS spellings; they are never set in
@@ -34,13 +38,16 @@ struct tm {
     int tm_wday;
     int tm_yday;
     int tm_isdst;
+    long tm_gmtoff;   /* seconds east of UTC */
 };
 
 /* Time functions */
 time_t time(time_t *tloc);
 int gettimeofday(struct timeval *tv, void *tz);
+int clock_gettime(int clock_id, struct timespec *ts);
 struct tm *localtime(const time_t *timep);
 struct tm *gmtime(const time_t *timep);
+struct tm *localtime_r(const time_t *timep, struct tm *result);
 char *asctime(const struct tm *tm);
 char *ctime(const time_t *timep);
 

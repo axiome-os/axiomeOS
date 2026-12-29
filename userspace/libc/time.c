@@ -19,6 +19,18 @@ int gettimeofday(struct timeval *tv, void *tz)
     return (int)ax_syscall6(SYS_GETTIMEOFDAY, (long)tv, 0, 0, 0, 0, 0);
 }
 
+int clock_gettime(int clock_id, struct timespec *ts)
+{
+    (void)clock_id;
+    struct timeval tv;
+    int r = gettimeofday(&tv, NULL);
+    if (r < 0)
+        return r;
+    ts->tv_sec = tv.tv_sec;
+    ts->tv_nsec = tv.tv_usec * 1000L;
+    return 0;
+}
+
 /* Basic implementation - assumes UNIX epoch */
 static void time_to_tm(time_t t, struct tm *tm)
 {
@@ -82,6 +94,18 @@ struct tm *gmtime(const time_t *timep)
 {
     /* For now, same as localtime (no timezone support) */
     return localtime(timep);
+}
+
+struct tm *localtime_r(const time_t *timep, struct tm *result)
+{
+    if (!timep || !result)
+        return NULL;
+    struct tm *tmp = localtime(timep);
+    if (!tmp)
+        return NULL;
+    *result = *tmp;
+    result->tm_gmtoff = 0;
+    return result;
 }
 
 char *asctime(const struct tm *tm)

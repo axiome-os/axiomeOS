@@ -1,5 +1,5 @@
 /*
- * html.c — HTML parser and document tree for libaxweb.
+ * html.c — HTML parser producing a DOM tree (axw_dom_document / axw_dom_node).
  */
 
 #include "html/html.h"
@@ -7,69 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-
-/* ------------------------------------------------------------------ */
-/* node helpers                                                       */
-/* ------------------------------------------------------------------ */
-
-static struct axw_node *node_create(enum axw_node_type type)
-{
-    struct axw_node *n = calloc(1, sizeof(*n));
-    if (n)
-        n->type = type;
-    return n;
-}
-
-static void node_append_child(struct axw_node *parent, struct axw_node *child)
-{
-    if (!parent || !child)
-        return;
-    child->parent = parent;
-    if (!parent->first_child) {
-        parent->first_child = child;
-        return;
-    }
-    struct axw_node *c = parent->first_child;
-    while (c->next_sibling)
-        c = c->next_sibling;
-    c->next_sibling = child;
-    child->prev_sibling = c;
-}
-
-static void node_set_tag(struct axw_node *n, const char *tag)
-{
-    if (!n || !tag)
-        return;
-    size_t len = strlen(tag);
-    n->tag = malloc(len + 1);
-    if (n->tag) {
-        memcpy(n->tag, tag, len);
-        n->tag[len] = 0;
-        for (char *p = n->tag; *p; p++)
-            if (*p >= 'A' && *p <= 'Z')
-                *p += 32;
-    }
-}
-
-static void node_set_text(struct axw_node *n, const char *text)
-{
-    if (!n || !text)
-        return;
-    size_t len = strlen(text);
-    n->text = malloc(len + 1);
-    if (n->text)
-        memcpy(n->text, text, len + 1);
-}
-
-static void node_set_href(struct axw_node *n, const char *href)
-{
-    if (!n || !href)
-        return;
-    size_t len = strlen(href);
-    n->href = malloc(len + 1);
-    if (n->href)
-        memcpy(n->href, href, len + 1);
-}
 
 /* ------------------------------------------------------------------ */
 /* entity decoding                                                    */
@@ -129,11 +66,21 @@ static int entity_decode(const char *s, char *out, size_t outcap)
     return 1;
 }
 
-static int strncasecmp_c(const char *a, const char *b, size_t n);
-
 /* ------------------------------------------------------------------ */
 /* attribute parsing                                                  */
 /* ------------------------------------------------------------------ */
+
+static int strncasecmp_c(const char *a, const char *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb)
+            return (int)((unsigned char)ca - (unsigned char)cb);
+    }
+    return 0;
+}
 
 /* Find attribute `name` within the tag span [p, end). Copies its value
    (entity-decoded) into `out` (cap `outcap`). Returns 1 if found. */
@@ -175,18 +122,6 @@ static int tag_attr(const char *p, const char *end, const char *name,
     return 0;
 }
 
-static int strncasecmp_c(const char *a, const char *b, size_t n)
-{
-    for (size_t i = 0; i < n; i++) {
-        char ca = a[i], cb = b[i];
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb)
-            return (int)((unsigned char)ca - (unsigned char)cb);
-    }
-    return 0;
-}
-
 /* ------------------------------------------------------------------ */
 /* parsing                                                            */
 /* ------------------------------------------------------------------ */
@@ -210,7 +145,7 @@ static const char *read_tag_name(const char *s, char *tag, size_t tagcap)
 {
     size_t n = 0;
     while (*s && ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
-                  *s == '-' || *s == ':')) {
+                  (*s >= '0' && *s <= '9') || *s == '-' || *s == ':')) {
         if (n + 1 < tagcap) {
             char c = *s;
             if (c >= 'A' && c <= 'Z') c += 32;
@@ -241,32 +176,26 @@ static const char *skip_to_tag_end(const char *p, const char *end)
     return NULL;
 }
 
-struct axw_document *ax_html_parse(const char *html)
+struct axw_dom_document *ax_html_parse(const char *html)
 {
     if (!html)
         return NULL;
-    struct axw_document *doc = calloc(1, sizeof(*doc));
+    struct axw_dom_document *doc = axw_dom_document_create();
     if (!doc)
         return NULL;
-    struct axw_node *root = node_create(AXW_NODE_DOCUMENT);
-    if (!root) { free(doc); return NULL; }
-    doc->root = root;
 
     /* stack of open elements */
-    struct axw_node *stack[64];
+    struct axw_dom_node *stack[64];
     int sp = 0;
-    stack[sp++] = root;
+    stack[sp++] = doc->root;
 
-    struct axw_node *current = root;
+    struct axw_dom_node *current = doc->root;
     const char *p = html;
     const char *end = html + strlen(html);
 
     while (p < end) {
         char c = *p;
         if (c == '<') {
-            /* flush any pending text into the current element */
-            /* (handled below when we hit non-< text) */
-
             if (p + 1 < end && p[1] == '!') {
                 /* comment: <!-- ... --> */
                 if (p + 3 < end && p[2] == '-' && p[3] == '-') {
@@ -297,15 +226,86 @@ struct axw_document *ax_html_parse(const char *html)
             if (!closing) {
                 /* opening tag */
                 int raw = is_raw_element(tag);
-                struct axw_node *elem = node_create(AXW_NODE_ELEMENT);
+                struct axw_dom_node *elem = axw_dom_node_create(AXW_DOM_ELEMENT, tag);
                 if (!elem) break;
-                node_set_tag(elem, tag);
-                if (strcmp(tag, "a") == 0) {
-                    char href[512];
-                    if (tag_attr(tagstart, tagend, "href", href, sizeof(href)))
-                        node_set_href(elem, href);
+                /* Store all attributes from the tag.
+                   nameend points just past the tag name, so start there. */
+                {
+                    char name[64], value[512];
+                    const char *ap = nameend;
+                    while (ap < tagend) {
+                        /* skip whitespace */
+                        while (ap < tagend && (*ap == ' ' || *ap == '\t' ||
+                                               *ap == '\n' || *ap == '\r'))
+                            ap++;
+                        if (ap >= tagend)
+                            break;
+                        /* read attribute name */
+                        const char *an = ap;
+                        while (ap < tagend && *ap && *ap != ' ' && *ap != '\t' &&
+                               *ap != '\n' && *ap != '\r' && *ap != '=' &&
+                               *ap != '>')
+                            ap++;
+                        size_t nlen = (size_t)(ap - an);
+                        if (nlen == 0 || nlen >= sizeof(name)) {
+                            /* skip one char and try again */
+                            ap++;
+                            continue;
+                        }
+                        memcpy(name, an, nlen);
+                        name[nlen] = 0;
+                        /* lowercase name */
+                        for (char *p = name; *p; p++)
+                            if (*p >= 'A' && *p <= 'Z') *p += 32;
+                        /* skip to value */
+                        while (ap < tagend && *ap && *ap != '=' && *ap != '>')
+                            ap++;
+                        if (ap >= tagend || *ap != '=') {
+                            /* boolean attribute without value (e.g. disabled) */
+                            axw_dom_set_attribute(elem, name, "");
+                            /* advance past delimiter */
+                            if (ap < tagend)
+                                ap++;
+                            continue;
+                        }
+                        ap++; /* skip '=' */
+                        char q = 0;
+                        if (ap < tagend && (*ap == '"' || *ap == '\'')) {
+                            q = *ap;
+                            ap++;
+                        }
+                        size_t vlen = 0;
+                        while (ap < tagend && vlen < sizeof(value) - 1 &&
+                               (q ? *ap != q :
+                                *ap != ' ' && *ap != '\t' && *ap != '\n' &&
+                                *ap != '\r' && *ap != '>')) {
+                            if (*ap == '&') {
+                                int consumed = entity_decode(ap, value + vlen,
+                                                             sizeof(value) - vlen);
+                                vlen += strlen(value + vlen);
+                                ap += consumed;
+                            } else {
+                                value[vlen++] = *ap++;
+                            }
+                        }
+                        value[vlen] = 0;
+                        axw_dom_set_attribute(elem, name, value);
+                        if (q) {
+                            /* skip closing quote */
+                            while (ap < tagend && *ap && *ap != q)
+                                ap++;
+                            if (ap < tagend)
+                                ap++;
+                        }
+                    }
                 }
-                node_append_child(current, elem);
+                axw_dom_append_child(current, elem);
+
+                if (!strcmp(tag, "body"))
+                    doc->body = elem;
+
+                if (!strcmp(tag, "head"))
+                    doc->head = elem;
 
                 if (!is_void_element(tag)) {
                     /* descend into this element */
@@ -316,29 +316,50 @@ struct axw_document *ax_html_parse(const char *html)
                 }
                 /* raw elements: skip content until closing tag */
                 if (raw) {
+                    if (!strcmp(tag, "script")) {
+                        /* Capture script content (inline or external src) for execution */
+                        char close_tag[16];
+                        snprintf(close_tag, sizeof(close_tag), "</%s>", tag);
+                        const char *ctag = strstr(tagend, close_tag);
+                        if (ctag)
+                        {
+                            size_t clen = (size_t)(ctag - tagend);
+                            elem->script_content = malloc(clen + 1);
+                            if (elem->script_content)
+                            {
+                                memcpy(elem->script_content, tagend, clen);
+                                elem->script_content[clen] = 0;
+                            }
+                        }
+                        p = ctag ? ctag + strlen(close_tag) : end;
+                        current = (sp > 0) ? stack[sp - 1] : doc->root;
+                        sp = (sp > 0) ? sp - 1 : sp;
+                        /* Capture external src URL */
+                        char srcbuf[1024];
+                        if (tag_attr(tagstart, tagend, "src", srcbuf, sizeof(srcbuf)))
+                        {
+                            elem->script_src = strdup(srcbuf);
+                        }
+                        continue;
+                    }
                     char close_tag[16];
                     snprintf(close_tag, sizeof(close_tag), "</%s>", tag);
                     const char *ctag = strstr(tagend, close_tag);
                     if (!ctag) break;
                     p = ctag + strlen(close_tag);
-                    current = (sp > 0) ? stack[sp - 1] : root;
+                    current = (sp > 0) ? stack[sp - 1] : doc->root;
                     sp = (sp > 0) ? sp - 1 : sp;
                     continue;
                 }
                 p = tagend;
                 continue;
             } else {
-                /* closing tag: pop to matching element */
-                /* find the nearest open element with this tag */
-                while (sp > 1) {
-                    struct axw_node *top = stack[sp - 1];
-                    if (top->type == AXW_NODE_ELEMENT && top->tag &&
-                        !strcmp(top->tag, tag)) {
-                        current = top->parent ? top->parent : root;
-                        sp--;
-                        break;
-                    }
-                    sp--;
+                /* closing tag: pop to matching element.
+                   The current element is the one being closed; its parent
+                   is on top of the stack. */
+                if (sp > 1 && current->type == AXW_DOM_ELEMENT && current->tag_name &&
+                    !strcmp(current->tag_name, tag)) {
+                    current = stack[--sp];
                 }
                 p = tagend;
                 continue;
@@ -350,27 +371,27 @@ struct axw_document *ax_html_parse(const char *html)
         while (p < end && *p != '<' && *p != '&')
             p++;
         size_t tlen = (size_t)(p - start);
-        if (tlen > 0 && current != root) {
-            /* collapse whitespace: keep as-is for now; layout handles it */
+        if (tlen > 0 && current != doc->root) {
             char *text = malloc(tlen + 1);
             if (text) {
                 memcpy(text, start, tlen);
                 text[tlen] = 0;
-                struct axw_node *tn = node_create(AXW_NODE_TEXT);
+                struct axw_dom_node *tn = axw_dom_node_create(AXW_DOM_TEXT, NULL);
                 if (tn) {
-                    node_set_text(tn, text);
-                    node_append_child(current, tn);
+                    tn->text = text;
+                    axw_dom_append_child(current, tn);
+                } else {
+                    free(text);
                 }
-                free(text);
             }
         }
         if (p < end && *p == '&') {
             char dec[8];
             int consumed = entity_decode(p, dec, sizeof(dec));
-            struct axw_node *tn = node_create(AXW_NODE_TEXT);
+            struct axw_dom_node *tn = axw_dom_node_create(AXW_DOM_TEXT, NULL);
             if (tn) {
-                node_set_text(tn, dec);
-                node_append_child(current, tn);
+                tn->text = strdup(dec);
+                axw_dom_append_child(current, tn);
             }
             p += consumed;
         }
@@ -379,73 +400,31 @@ struct axw_document *ax_html_parse(const char *html)
     return doc;
 }
 
-void ax_html_free(struct axw_document *doc)
+void ax_html_free(struct axw_dom_document *doc)
 {
     if (!doc)
         return;
-    /* recursively free nodes */
-    struct axw_node *n = doc->root->first_child;
-    while (n) {
-        struct axw_node *next = n->next_sibling;
-        /* free subtree */
-        struct axw_node *child = n->first_child;
-        while (child) {
-            struct axw_node *cnext = child->next_sibling;
-            free(child->tag);
-            free(child->text);
-            free(child->href);
-            free(child);
-            child = cnext;
-        }
-        free(n->tag);
-        free(n->text);
-        free(n->href);
-        free(n);
-        n = next;
-    }
-    free(doc->root);
-    free(doc);
+    axw_dom_document_free(doc);
 }
 
-struct axw_node *ax_html_find_child(struct axw_node *node, const char *tag)
+struct axw_dom_node *ax_html_find_child(struct axw_dom_node *node,
+                                        const char *tag)
 {
     if (!node)
         return NULL;
-    for (struct axw_node *c = node->first_child; c; c = c->next_sibling)
-        if (c->type == AXW_NODE_ELEMENT && c->tag && !strcmp(c->tag, tag))
+    for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
+        if (c->type == AXW_DOM_ELEMENT && c->tag_name && !strcmp(c->tag_name, tag))
             return c;
     return NULL;
 }
 
-size_t ax_html_text_content(struct axw_node *node, char *out, size_t cap)
+size_t ax_html_text_content(struct axw_dom_node *node, char *out, size_t cap)
 {
-    if (!node || !out || cap == 0)
-        return 0;
-    size_t written = 0;
-    out[0] = 0;
-    for (struct axw_node *c = node->first_child; c; c = c->next_sibling) {
-        if (c->type == AXW_NODE_TEXT && c->text) {
-            size_t len = strlen(c->text);
-            if (written + len < cap) {
-                memcpy(out + written, c->text, len);
-                written += len;
-            } else {
-                size_t room = cap - 1 - written;
-                memcpy(out + written, c->text, room);
-                written += room;
-                break;
-            }
-        } else if (c->type == AXW_NODE_ELEMENT) {
-            written += ax_html_text_content(c, out + written,
-                                            written < cap ? cap - written : 0);
-        }
-    }
-    out[written] = 0;
-    return written;
+    return axw_dom_get_text_content(node, out, cap);
 }
 
-int ax_html_is_element(struct axw_node *node, const char *tag)
+int ax_html_is_element(struct axw_dom_node *node, const char *tag)
 {
-    return node && node->type == AXW_NODE_ELEMENT && node->tag &&
-           !strcmp(node->tag, tag);
+    return node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+           !strcmp(node->tag_name, tag);
 }

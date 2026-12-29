@@ -50,6 +50,7 @@ typedef unsigned long long  uintptr_t;
 #define UINT64_MAX   UINT64_C(18446744073709551615)
 #define UINTMAX_MAX  UINT64_MAX
 #define UINTPTR_MAX  UINT64_MAX
+#define SIZE_MAX     UINT64_MAX
 
 /* ---- width suffix macros ---- */
 

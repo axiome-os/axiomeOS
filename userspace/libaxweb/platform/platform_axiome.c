@@ -686,3 +686,16 @@ int aw_http_get(const char *url, char *out, size_t cap)
     }
     return -1;
 }
+
+int platform_get_user_agent(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return -1;
+    struct utsname u;
+    if (uname(&u) == 0)
+        snprintf(out, cap, "axbrowser/1.0 (%s %s; %s)",
+                 u.sysname, u.release, u.machine);
+    else
+        snprintf(out, cap, "axbrowser/1.0");
+    return 0;
+}

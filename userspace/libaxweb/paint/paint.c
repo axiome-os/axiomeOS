@@ -58,6 +58,30 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
 
     if (box->is_hr) {
         aw_surface_fill(paint->surf, x, y, box->w, box->h, box->color);
+    } else if (box->is_button) {
+        /* Draw button: filled rect + border + text */
+        uint32_t bg = 0x2B3B55u;   /* button background */
+        uint32_t bd = 0x5E81ACu;   /* button border */
+        aw_surface_fill(paint->surf, x, y, box->w, box->h, bg);
+        /* border: top + left */
+        aw_surface_fill(paint->surf, x, y, box->w, 2, bd);
+        aw_surface_fill(paint->surf, x, y, 2, box->h, bd);
+        /* border: bottom + right */
+        aw_surface_fill(paint->surf, x, y + box->h - 2, box->w, 2, bd);
+        aw_surface_fill(paint->surf, x + box->w - 2, y, 2, box->h, bd);
+        /* button text centered */
+        if (box->node) {
+            char txt[256];
+            size_t n = axw_dom_get_text_content(box->node, txt, sizeof(txt));
+            if (n > 0 && n < sizeof(txt)) {
+                txt[n] = 0;
+                int tw = axw_font_text_width(paint->font, txt);
+                int th = axw_font_line_height(paint->font);
+                int tx = x + (box->w - tw) / 2;
+                int ty = y + (box->h - th) / 2;
+                axw_font_draw_text(paint->font, paint->surf, txt, tx, ty, 0xD8DEE9u);
+            }
+        }
     } else if (box->text) {
         uint32_t fg = box->is_link ? 0x88C0D0u : box->color;
         axw_font_draw_text(paint->font, paint->surf, box->text, x, y, fg);

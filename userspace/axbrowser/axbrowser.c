@@ -11,6 +11,8 @@
 
 #include "libaxweb.h"
 #include "platform/platform.h"
+#include "dom/dom.h"
+#include "js/js_bindings.h"
 
 #include "input_abi.h"
 #include "wm_abi.h"
@@ -39,8 +41,7 @@ struct tab {
     char title[64];
     char hist[HIST][URLN];
     int nh;
-    int plain;
-    struct axw_document *doc;
+    struct axw_dom_document *dom;
     struct axw_layout *layout;
     int scroll;
 };
@@ -54,6 +55,9 @@ static char addr[URLN];
 static int typing, fresh, running = 1, dirty = 1, pending = 1;
 static uint32_t prev_btn;
 
+/* JS engine. Its doc pointer tracks the current tab's DOM document. */
+static struct axw_js_engine *g_js;
+
 /* ------------------------------------------------------------------ */
 /* tab lifecycle                                                      */
 /* ------------------------------------------------------------------ */
@@ -62,11 +66,11 @@ static void tab_free(struct tab *t)
 {
     if (!t)
         return;
-    if (t->doc)
-        ax_html_free(t->doc);
+    if (t->dom)
+        ax_html_free(t->dom);
     if (t->layout)
         ax_layout_free(t->layout);
-    t->doc = NULL;
+    t->dom = NULL;
     t->layout = NULL;
 }
 
@@ -79,24 +83,33 @@ static int tab_load(struct tab *t)
         snprintf(page, sizeof(page),
                  "<h1>Can't load this page</h1><p>Check the address, then "
                  "press Ctrl+R to retry.</p>");
-        t->doc = ax_html_parse(page);
-        t->plain = 0;
+        t->dom = ax_html_parse(page);
     } else {
-        t->doc = ax_html_parse(body);
-        t->plain = 0;
+        t->dom = ax_html_parse(body);
     }
-    if (!t->doc)
+    if (!t->dom)
         return -1;
 
     int w = aw_surface_width(aw_window_surface(win));
     int avail_w = w > 0 ? w : 900;
-    struct axw_layout *layout = ax_layout_build(t->doc, font, avail_w);
+    struct axw_layout *layout = ax_layout_build(t->dom, font, avail_w);
     if (!layout)
         return -1;
     if (t->layout)
         ax_layout_free(t->layout);
     t->layout = layout;
     t->scroll = 0;
+
+    /* Point the JS engine at this tab's DOM and layout. */
+    if (g_js) {
+        g_js->doc = t->dom;
+        g_js->layout = t->layout;
+        strncpy(g_js->base_url, t->url, sizeof(g_js->base_url) - 1);
+        g_js->base_url[sizeof(g_js->base_url) - 1] = 0;
+        axw_js_execute_scripts(g_js, t->dom);
+        axw_js_fire_load_event(g_js);
+    }
+
     return 0;
 }
 
@@ -175,10 +188,11 @@ static const char *box_link_href(struct axw_box *box)
 {
     if (!box || !box->node)
         return NULL;
-    struct axw_node *n = box->node;
-    while (n && n->type != AXW_NODE_DOCUMENT) {
-        if (n->type == AXW_NODE_ELEMENT && n->tag && !strcmp(n->tag, "a"))
-            return n->href;
+    struct axw_dom_node *n = box->node;
+    while (n && n->type != AXW_DOM_DOCUMENT) {
+        if (n->type == AXW_DOM_ELEMENT && n->tag_name &&
+            !strcmp(n->tag_name, "a"))
+            return axw_dom_get_attribute(n, "href");
         n = n->parent;
     }
     return NULL;
@@ -472,6 +486,16 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* Create the JS engine. Its doc pointer is set to the current tab's
+       DOM document on every navigation (see tab_load()). */
+    g_js = axw_js_engine_create(win, NULL);
+    if (!g_js) {
+        printf("axbrowser: failed to create JS engine\n");
+        unload_fonts();
+        aw_window_destroy(win);
+        return 1;
+    }
+
     aw_window_dispatch(win); /* prime the event queue */
 
     new_tab();
@@ -479,7 +503,8 @@ int main(int argc, char **argv)
     navigate(start, 0);
 
     while (running) {
-        aw_window_dispatch(win);
+        /* Pump JS events (platform events → JS event dispatch). */
+        axw_js_pump_events(g_js);
         struct aw_event ev;
         while (aw_event_poll(&ev) == 1)
             handle_event(&ev);
@@ -491,6 +516,9 @@ int main(int argc, char **argv)
                 pending = 0;
             else
                 pending = 0;
+            /* Run any <script> tags in the freshly loaded DOM */
+            if (t->dom && g_js)
+                axw_js_execute_scripts(g_js, t->dom);
             dirty = 1;
         }
         if (dirty) {
@@ -500,6 +528,7 @@ int main(int argc, char **argv)
         aw_msleep(5);
     }
 
+    axw_js_engine_destroy(g_js);
     for (int i = 0; i < ntabs; i++)
         tab_free(&tabs[i]);
     unload_fonts();

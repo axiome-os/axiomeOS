@@ -160,7 +160,8 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libaxweb -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
-	-I userspace/libtls/inc -I userspace/libtls/axiome
+	-I userspace/libtls/inc -I userspace/libtls/axiome \
+	-I userspace/libquickjs
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 LIBC_CFLAGS := $(USER_BASE_CFLAGS) -D__AXIOMEOS__
@@ -178,7 +179,7 @@ LIBC_SRCS := userspace/libc/errno.c userspace/libc/string.c \
 	userspace/libc/stdlib.c userspace/libc/stdio.c \
 	userspace/libc/syscall.c userspace/libc/signal.c \
 	userspace/libc/time.c userspace/libc/getopt.c userspace/libc/fnmatch.c \
-	userspace/libc/utf8.c
+	userspace/libc/utf8.c userspace/libc/math.c
 LIBC_S_ASM := userspace/libc/setjmp.S
 LIBC_OBJS := $(patsubst userspace/libc/%.c, $(BUILD_DIR)/libc_%.o, $(LIBC_SRCS))
 LIBC_OBJS += $(BUILD_DIR)/libc_setjmp.o
@@ -235,8 +236,18 @@ TLS_CFLAGS := $(USER_BASE_CFLAGS) \
 LIB_AXW_OBJ := $(BUILD_DIR)/libaxw_axw-client.o
 
 # libaxweb — the portable browser engine (userspace/libaxweb/*/).
-LIB_AXWEB_SRCS := $(shell find userspace/libaxweb -name '*.c')
+# Exclude Linux-only platform/text backends (built via Makefile.linux).
+LIB_AXWEB_SRCS := $(shell find userspace/libaxweb -name '*.c' ! -name 'platform_linux.c' ! -name 'text_linux.c')
 LIB_AXWEB_OBJS := $(patsubst userspace/libaxweb/%.c,$(BUILD_DIR)/libaxweb/%.o,$(LIB_AXWEB_SRCS))
+
+# quickjs-ng JavaScript engine (pinned at v0.19.0, userspace/libquickjs/).
+# Core engine objects needed to embed a JS runtime in the browser.
+LIB_QUICKJS_SRCS := \
+	userspace/libquickjs/quickjs.c \
+	userspace/libquickjs/libregexp.c \
+	userspace/libquickjs/libunicode.c \
+	userspace/libquickjs/dtoa.c
+LIB_QUICKJS_OBJS := $(patsubst userspace/libquickjs/%.c,$(BUILD_DIR)/libquickjs/%.o,$(LIB_QUICKJS_SRCS))
 
 AXMUI_SRCS := userspace/axmui/axmui.c
 AXMUI_OBJS := $(patsubst userspace/axmui/%.c, $(BUILD_DIR)/axmui/%.o, $(AXMUI_SRCS))
@@ -251,7 +262,8 @@ USER_BASE_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-builtin \
 	-mno-red-zone -Wall -Wextra -I userspace -I userspace/libaxweb -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
-	-I userspace/libtls/inc -I userspace/libtls/axiome
+	-I userspace/libtls/inc -I userspace/libtls/axiome \
+	-I userspace/libquickjs
 USER_CFLAGS := $(USER_BASE_CFLAGS) -fpie
 
 # When userspace is built with the hosted x86_64-elf+sysroot toolchain
@@ -265,7 +277,8 @@ USER_BASE_CFLAGS := -mcmodel=large -mno-red-zone -fno-builtin -fno-stack-protect
 	-O2 -g -pipe -Wall -Wextra -I userspace -I userspace/libaxweb -I userspace/libc -I userspace/libaxw \
 	-I userspace/libaluminium -I ports/aluminium/include -I$(REPO_ROOT)/kernel \
 	-I ports/freetype-axiome -I ports/freetype/include -DFT2_BUILD_LIBRARY \
-	-I userspace/libtls/inc -I userspace/libtls/axiome
+	-I userspace/libtls/inc -I userspace/libtls/axiome \
+	-I userspace/libquickjs
 USER_CFLAGS := $(USER_BASE_CFLAGS)
 LIBC_CFLAGS := $(USER_BASE_CFLAGS) -D__AXIOMEOS__
 # All axiome defaults (-mcmodel=large, -T userspace/link.ld, crt0/crti/crtn,
@@ -312,6 +325,11 @@ $(LIB_AXW_OBJ): userspace/libaxw/axw-client.c $(USER_HEADERS)
 $(LIB_AXWEB_OBJS): $(BUILD_DIR)/libaxweb/%.o: userspace/libaxweb/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+# quickjs-ng engine objects.
+$(LIB_QUICKJS_OBJS): $(BUILD_DIR)/libquickjs/%.o: userspace/libquickjs/%.c
+	@mkdir -p $(@D)
+	$(CC) $(USER_CFLAGS) -I userspace/libquickjs -c $< -o $@
 
 $(AXMUI_OBJS): $(BUILD_DIR)/axmui/%.o: userspace/axmui/%.c $(USER_HEADERS)
 	@mkdir -p $(@D)
@@ -429,7 +447,7 @@ userspace/%.elf: $(BUILD_DIR)/%_user.o $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU
 # axbrowser links the portable libaxweb engine objects in addition to the
 # usual shared libraries.
 userspace/axbrowser/axbrowser.elf: $(BUILD_DIR)/axbrowser/axbrowser_user.o \
-	$(LIB_AXWEB_OBJS) $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) \
+	$(LIB_AXWEB_OBJS) $(LIB_QUICKJS_OBJS) $(LIB_AXW_OBJ) $(LIB_ALUMINIUM_SL) $(AXMU_SL) \
 	$(LIB_FREETYPE_SL) $(LIB_TLS_SL)
 	@mkdir -p $(@D)
 	$(USER_LD) -Wl,--as-needed $(USER_CFLAGS) -o $@ $(filter %.o,$^) \
@@ -441,7 +459,7 @@ userspace/%.elf: $(BUILD_DIR)/%_user.o $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL
 		-z max-page-size=0x1000 -e _start --as-needed -o $@ $^
 
 userspace/axbrowser/axbrowser.elf: $(BUILD_DIR)/axbrowser/axbrowser_user.o \
-	$(LIB_AXWEB_OBJS) $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) \
+	$(LIB_AXWEB_OBJS) $(LIB_QUICKJS_OBJS) $(CRT0_OBJ) $(LIBC_SL) $(LIB_ALUMINIUM_SL) $(AXMU_SL) \
 	$(LIB_FREETYPE_SL) $(LIB_TLS_SL) $(LIB_AXW_OBJ)
 	@mkdir -p $(@D)
 	$(LD) -pie -T userspace/link.ld --hash-style=sysv \

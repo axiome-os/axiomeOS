@@ -5,6 +5,7 @@
 #include "layout/layout.h"
 
 #include "css/css.h"
+#include "dom/dom.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@ struct layout_ctx {
 /* box helpers                                                        */
 /* ------------------------------------------------------------------ */
 
-static struct axw_box *box_create(struct axw_node *node,
+static struct axw_box *box_create(struct axw_dom_node *node,
                                   const struct axw_style *style)
 {
     struct axw_box *b = calloc(1, sizeof(*b));
@@ -33,11 +34,13 @@ static struct axw_box *box_create(struct axw_node *node,
     b->node = node;
     b->style = style ? style : &ax_css_body_style;
     b->color = b->style->color;
-    b->is_link = node && node->type == AXW_NODE_ELEMENT && node->tag &&
-                 !strcmp(node->tag, "a");
+    b->is_link = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+                 !strcmp(node->tag_name, "a");
     b->is_block = b->style->block;
-    b->is_hr = node && node->type == AXW_NODE_ELEMENT && node->tag &&
-               !strcmp(node->tag, "hr");
+    b->is_hr = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+               !strcmp(node->tag_name, "hr");
+    b->is_button = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+                   !strcmp(node->tag_name, "button");
     return b;
 }
 
@@ -76,7 +79,6 @@ static void box_measure(struct axw_box *b, struct axw_font *font)
     b->h = axw_font_line_height(font);
     if (b->is_hr) {
         b->h = 1;
-        b->w = b->style ? 0 : 0; /* width set by caller */
     }
 }
 
@@ -99,6 +101,20 @@ static void flush_line(struct layout_ctx *ctx)
     }
     ctx->pen_y += line_h + 4; /* inter-line gap */
     ctx->line_h = 0;
+
+    /* Append flushed text boxes to layout root so they can be painted.
+       Text boxes are linked via next_sibling in the line buffer but are
+       not attached to any parent box, so they must be grafted onto the
+       layout root for paint_box to find them. */
+    if (ctx->layout->root->first_child) {
+        struct axw_box *last = ctx->layout->root->first_child;
+        while (last->next_sibling)
+            last = last->next_sibling;
+        last->next_sibling = ctx->line_first;
+    } else {
+        ctx->layout->root->first_child = ctx->line_first;
+    }
+
     ctx->line_first = NULL;
     ctx->line_last = NULL;
     ctx->pen_x = 0;
@@ -150,7 +166,7 @@ static void block_break(struct layout_ctx *ctx, int gap)
 /* recursive layout                                                   */
 /* ------------------------------------------------------------------ */
 
-static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
+static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
                         struct axw_box *parent_box)
 {
     if (!node)
@@ -158,7 +174,7 @@ static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
 
     const struct axw_style *style = ax_css_style_for(node);
 
-    if (node->type == AXW_NODE_TEXT) {
+    if (node->type == AXW_DOM_TEXT) {
         if (!node->text)
             return;
         /* split text into words and lay out inline */
@@ -181,8 +197,9 @@ static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
             if (wb) {
                 box_set_text(wb, word);
                 wb->color = style->color;
-                wb->is_link = node->parent && node->parent->type == AXW_NODE_ELEMENT &&
-                              node->parent->tag && !strcmp(node->parent->tag, "a");
+                wb->is_link = node->parent && node->parent->type == AXW_DOM_ELEMENT &&
+                              node->parent->tag_name &&
+                              !strcmp(node->parent->tag_name, "a");
                 add_inline(ctx, wb);
             }
             free(word);
@@ -199,11 +216,11 @@ static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
     else
         box_append(ctx->layout->root, ebox);
 
-    if (!strcmp(node->tag, "br")) {
+    if (!strcmp(node->tag_name, "br")) {
         block_break(ctx, 0);
         return;
     }
-    if (!strcmp(node->tag, "hr")) {
+    if (!strcmp(node->tag_name, "hr")) {
         flush_line(ctx);
         ebox->x = 0;
         ebox->y = ctx->pen_y;
@@ -211,6 +228,37 @@ static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
         ebox->h = 1;
         ebox->color = 0x2B3B55u; /* C_TAB */
         ctx->pen_y += 14;
+        return;
+    }
+    if (!strcmp(node->tag_name, "button")) {
+        /* Inline button: flush pending line, measure text, position box. */
+        flush_line(ctx);
+
+        /* Measure total text width of button's text children */
+        int tw = 0;
+        for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling) {
+            if (c->type == AXW_DOM_TEXT && c->text) {
+                int w = axw_font_text_width(ctx->font, c->text);
+                if (w > 0) {
+                    tw += w + 8; /* inter-word gap */
+                }
+            }
+        }
+        if (tw > 8)
+            tw -= 8; /* remove trailing gap */
+        if (tw < 40)
+            tw = 40; /* minimum button width */
+
+        int bh = axw_font_line_height(ctx->font);
+        ebox->x = ctx->pen_x;
+        ebox->y = ctx->pen_y;
+        ebox->w = tw + 20; /* horizontal padding */
+        ebox->h = bh + 10; /* vertical padding */
+        ebox->color = style->color;
+
+        ctx->pen_x = ebox->x + ebox->w + 8; /* gap after button */
+        ctx->pen_y = ctx->pen_y; /* button stays on current line */
+        /* Button paints its own text; do not recurse into children. */
         return;
     }
 
@@ -222,7 +270,7 @@ static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
     }
 
     /* layout children */
-    for (struct axw_node *c = node->first_child; c; c = c->next_sibling)
+    for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
         layout_node(ctx, c, ebox);
 
     if (is_block) {
@@ -236,7 +284,8 @@ static void layout_node(struct layout_ctx *ctx, struct axw_node *node,
     }
 }
 
-struct axw_layout *ax_layout_build(struct axw_document *doc, struct axw_font *font,
+struct axw_layout *ax_layout_build(struct axw_dom_document *doc,
+                                   struct axw_font *font,
                                    int width)
 {
     if (!doc || !doc->root || !font || width <= 0)
@@ -255,7 +304,7 @@ struct axw_layout *ax_layout_build(struct axw_document *doc, struct axw_font *fo
     ctx.pen_x = AXWEB_LAYOUT_PAD_X;
     ctx.pen_y = 0;
 
-    for (struct axw_node *c = doc->root->first_child; c; c = c->next_sibling)
+    for (struct axw_dom_node *c = doc->root->first_child; c; c = c->next_sibling)
         layout_node(&ctx, c, layout->root);
 
     flush_line(&ctx);

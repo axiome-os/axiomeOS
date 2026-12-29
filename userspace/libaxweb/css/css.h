@@ -1,7 +1,7 @@
 #ifndef AXWEB_CSS_H
 #define AXWEB_CSS_H
 
-#include "html/html.h"
+#include "dom/dom.h"
 
 #include <stdint.h>
 
@@ -25,7 +25,7 @@ struct axw_style {
 };
 
 /* Return the style to apply to `node` (tag-based). Never returns NULL. */
-const struct axw_style *ax_css_style_for(struct axw_node *node);
+const struct axw_style *ax_css_style_for(struct axw_dom_node *node);
 
 /* Default body style (used as the base for inheritance). */
 extern const struct axw_style ax_css_body_style;

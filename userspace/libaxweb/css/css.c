@@ -6,6 +6,7 @@
  */
 
 #include "css/css.h"
+#include "dom/dom.h"
 
 #include <string.h>
 
@@ -55,6 +56,16 @@ static const struct axw_style s_list_style = {
     .bottom_margin_px = 14,
 };
 
+static const struct axw_style s_button_style = {
+    .color = C_FG,
+    .font_size_px = 16,
+    .font_weight_bold = 0,
+    .block = 0,
+    .heading_level = 0,
+    .top_margin_px = 0,
+    .bottom_margin_px = 0,
+};
+
 const struct axw_style ax_css_body_style = {
     .color = C_FG,
     .font_size_px = 16,
@@ -65,12 +76,12 @@ const struct axw_style ax_css_body_style = {
     .bottom_margin_px = 14,
 };
 
-const struct axw_style *ax_css_style_for(struct axw_node *node)
+const struct axw_style *ax_css_style_for(struct axw_dom_node *node)
 {
-    if (!node || node->type != AXW_NODE_ELEMENT || !node->tag)
+    if (!node || node->type != AXW_DOM_ELEMENT || !node->tag_name)
         return &ax_css_body_style;
 
-    const char *t = node->tag;
+    const char *t = node->tag_name;
 
     /* <a> is always a link, inline */
     if (!strcmp(t, "a"))
@@ -91,8 +102,14 @@ const struct axw_style *ax_css_style_for(struct axw_node *node)
         !strcmp(t, "table") || !strcmp(t, "tr"))
         return &s_list_style;
 
+    if (!strcmp(t, "pre"))
+        return &s_para_style;
+
     if (!strcmp(t, "br") || !strcmp(t, "hr"))
         return &s_para_style;
+
+    if (!strcmp(t, "button"))
+        return &s_button_style;
 
     return &ax_css_body_style;
 }
