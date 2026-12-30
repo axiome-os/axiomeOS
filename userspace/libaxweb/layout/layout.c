@@ -41,6 +41,12 @@ static struct axw_box *box_create(struct axw_dom_node *node,
                !strcmp(node->tag_name, "hr");
     b->is_button = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
                    !strcmp(node->tag_name, "button");
+    b->is_textarea = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+                     !strcmp(node->tag_name, "textarea");
+    b->is_input = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+                  !strcmp(node->tag_name, "input");
+    b->is_select = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
+                   !strcmp(node->tag_name, "select");
     return b;
 }
 
@@ -174,6 +180,10 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
 
     const struct axw_style *style = ax_css_style_for(node);
 
+    /* display: none -> not rendered at all */
+    if (style->display == AXW_DISPLAY_NONE)
+        return;
+
     if (node->type == AXW_DOM_TEXT) {
         if (!node->text)
             return;
@@ -259,6 +269,87 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         ctx->pen_x = ebox->x + ebox->w + 8; /* gap after button */
         ctx->pen_y = ctx->pen_y; /* button stays on current line */
         /* Button paints its own text; do not recurse into children. */
+        return;
+    }
+    if (!strcmp(node->tag_name, "textarea")) {
+        /* Multi-line text area: bordered box showing its text content. */
+        flush_line(ctx);
+        int tw = 0;
+        for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling) {
+            if (c->type == AXW_DOM_TEXT && c->text) {
+                int w = axw_font_text_width(ctx->font, c->text);
+                if (w > 0) tw = w > tw ? w : tw;
+            }
+        }
+        if (tw < 120) tw = 120;
+        int bh = axw_font_line_height(ctx->font) * 4; /* 4 lines */
+        ebox->x = ctx->pen_x;
+        ebox->y = ctx->pen_y;
+        ebox->w = tw + 2 * style->padding_px + 4;
+        ebox->h = bh + 2 * style->padding_px + 4;
+        ebox->color = style->color;
+        ctx->pen_x = ebox->x + ebox->w + 8;
+        /* Do not recurse into children; paint renders the text directly. */
+        return;
+    }
+    if (!strcmp(node->tag_name, "input")) {
+        /* Inline form control. */
+        flush_line(ctx);
+        const char *type = axw_dom_get_attribute(node, "type");
+        int tw = 60; /* default width */
+        if (type && (!strcmp(type, "checkbox") || !strcmp(type, "radio")))
+            tw = 16;
+        else if (type && (!strcmp(type, "button") || !strcmp(type, "submit")))
+            tw = 70;
+        int bh = axw_font_line_height(ctx->font);
+        ebox->x = ctx->pen_x;
+        ebox->y = ctx->pen_y;
+        ebox->w = tw + 2 * style->padding_px + 4;
+        ebox->h = bh + 2 * style->padding_px + 4;
+        ebox->color = style->color;
+        ctx->pen_x = ebox->x + ebox->w + 8;
+        return;
+    }
+    if (!strcmp(node->tag_name, "select")) {
+        /* Dropdown: inline box. */
+        flush_line(ctx);
+        int bh = axw_font_line_height(ctx->font);
+        ebox->x = ctx->pen_x;
+        ebox->y = ctx->pen_y;
+        ebox->w = 100 + 2 * style->padding_px + 4;
+        ebox->h = bh + 2 * style->padding_px + 4;
+        ebox->color = style->color;
+        ctx->pen_x = ebox->x + ebox->w + 8;
+        return;
+    }
+    if (!strcmp(node->tag_name, "option")) {
+        /* Options are rendered inside their select, not individually. */
+        return;
+    }
+    if (!strcmp(node->tag_name, "label") || !strcmp(node->tag_name, "span") ||
+        !strcmp(node->tag_name, "strong") || !strcmp(node->tag_name, "em") ||
+        !strcmp(node->tag_name, "b") || !strcmp(node->tag_name, "i") ||
+        !strcmp(node->tag_name, "u") || !strcmp(node->tag_name, "code") ||
+        !strcmp(node->tag_name, "legend")) {
+        /* Inline text formatting: recurse into children on the same line. */
+        int is_block = style->block;
+        if (is_block)
+            block_break(ctx, style->top_margin_px);
+        for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
+            layout_node(ctx, c, ebox);
+        if (is_block)
+            block_break(ctx, style->bottom_margin_px);
+        return;
+    }
+    if (!strcmp(node->tag_name, "form") || !strcmp(node->tag_name, "fieldset")) {
+        /* Block container: recurse into children. */
+        int is_block = style->block;
+        if (is_block)
+            block_break(ctx, style->top_margin_px);
+        for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
+            layout_node(ctx, c, ebox);
+        if (is_block)
+            block_break(ctx, style->bottom_margin_px);
         return;
     }
 

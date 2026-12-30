@@ -30,6 +30,7 @@ static void node_release(struct axw_dom_node *node)
         attr = next;
     }
 
+    free(node->inline_style);
     free(node->script_content);
     free(node->script_src);
 

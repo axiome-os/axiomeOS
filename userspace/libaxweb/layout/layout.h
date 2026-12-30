@@ -28,6 +28,9 @@ struct axw_box {
     int is_block;         /* block-level box */
     int is_hr;            /* horizontal rule */
     int is_button;        /* button element box */
+    int is_textarea;      /* textarea element box */
+    int is_input;         /* input element box */
+    int is_select;        /* select element box */
     struct axw_box *first_child;
     struct axw_box *next_sibling;
 };

@@ -4,6 +4,8 @@
 
 #include "html/html.h"
 
+#include "css/css.h"
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -290,6 +292,10 @@ struct axw_dom_document *ax_html_parse(const char *html)
                         }
                         value[vlen] = 0;
                         axw_dom_set_attribute(elem, name, value);
+                        /* Capture inline style for CSS cascade */
+                        if (!strcmp(name, "style")) {
+                            ax_css_apply_inline_style(elem, value);
+                        }
                         if (q) {
                             /* skip closing quote */
                             while (ap < tagend && *ap && *ap != q)
@@ -340,6 +346,26 @@ struct axw_dom_document *ax_html_parse(const char *html)
                         {
                             elem->script_src = strdup(srcbuf);
                         }
+                        continue;
+                    }
+                    if (!strcmp(tag, "style")) {
+                        /* Capture <style> text content and parse CSS rules */
+                        char close_tag[16];
+                        snprintf(close_tag, sizeof(close_tag), "</%s>", tag);
+                        const char *ctag = strstr(tagend, close_tag);
+                        if (ctag) {
+                            size_t clen = (size_t)(ctag - tagend);
+                            char *css_text = malloc(clen + 1);
+                            if (css_text) {
+                                memcpy(css_text, tagend, clen);
+                                css_text[clen] = 0;
+                                ax_css_parse_style_element(doc, css_text);
+                                free(css_text);
+                            }
+                        }
+                        p = ctag ? ctag + strlen(close_tag) : end;
+                        current = (sp > 0) ? stack[sp - 1] : doc->root;
+                        sp = (sp > 0) ? sp - 1 : sp;
                         continue;
                     }
                     char close_tag[16];

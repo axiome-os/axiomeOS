@@ -48,6 +48,7 @@ struct axw_dom_node {
     /* Cached lookups */
     char *id;                  /* value of id attribute, if any */
     char *class_name;          /* value of class attribute, if any */
+    char *inline_style;        /* parsed from style="..." attribute */
     char *script_content;      /* <script> element body, if any (inline) */
     char *script_src;          /* <script src="..."> external URL, if any */
     int script_executed;       /* 1 if this script has been executed */
