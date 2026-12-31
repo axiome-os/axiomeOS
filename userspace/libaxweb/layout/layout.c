@@ -104,15 +104,20 @@ static void box_set_text(struct axw_box *b, const char *text)
         memcpy(b->text, text, len + 1);
 }
 
-static void box_measure(struct axw_box *b, struct axw_font *font)
+static void box_measure(struct axw_box *b, struct axw_font *base_font)
 {
-    if (!b || !font)
+    if (!b || !base_font)
         return;
+    struct axw_font *f = axw_font_for(base_font, b->style.font_size_px,
+                                      b->style.font_weight_bold);
+    if (!f)
+        f = base_font;
+    b->font = f;
     if (b->text)
-        b->w = axw_font_text_width(font, b->text);
+        b->w = axw_font_text_width(f, b->text);
     if (b->w <= 0)
         b->w = 0;
-    b->h = axw_font_line_height(font);
+    b->h = axw_font_line_height(f);
     if (b->is_hr) {
         b->h = 1;
     }
@@ -206,16 +211,26 @@ static void block_break(struct layout_ctx *ctx, int gap)
 /* ------------------------------------------------------------------ */
 
 static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
-                        struct axw_box *parent_box)
+                        struct axw_box *parent_box,
+                        const struct axw_style *parent_style)
 {
     if (!node)
         return;
 
-    const struct axw_style *style = ax_css_style_for(node);
-
-    /* display: none -> not rendered at all */
-    if (style->display == AXW_DISPLAY_NONE)
+    struct axw_style computed;
+    const struct axw_style *style;
+    if (node->type == AXW_DOM_TEXT) {
+        /* Text inherits its enclosing element's computed style. */
+        style = parent_style ? parent_style : &ax_css_body_style;
+    } else if (node->type == AXW_DOM_ELEMENT) {
+        ax_css_compute_style(node, parent_style, &computed);
+        style = &computed;
+        /* display: none -> not rendered at all */
+        if (style->display == AXW_DISPLAY_NONE)
+            return;
+    } else {
         return;
+    }
 
     if (node->type == AXW_DOM_TEXT) {
         if (!node->text)
@@ -387,7 +402,7 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         if (is_block)
             block_break(ctx, s_top);
         for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
-            layout_node(ctx, c, ebox);
+            layout_node(ctx, c, ebox, style);
         if (is_block)
             block_break(ctx, s_bottom);
         return;
@@ -400,7 +415,7 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
             block_break(ctx, s_top);
         start_y = ctx->pen_y;
         for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
-            layout_node(ctx, c, ebox);
+            layout_node(ctx, c, ebox, style);
         if (is_block) {
             ebox->x = 0;
             ebox->y = start_y;
@@ -425,7 +440,7 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
 
     /* layout children */
     for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
-        layout_node(ctx, c, ebox);
+        layout_node(ctx, c, ebox, style);
 
     if (is_block) {
         ebox->x = 0;
@@ -466,7 +481,7 @@ struct axw_layout *ax_layout_build(struct axw_dom_document *doc,
     ctx.pen_y = 0;
 
     for (struct axw_dom_node *c = doc->root->first_child; c; c = c->next_sibling)
-        layout_node(&ctx, c, layout->root);
+        layout_node(&ctx, c, layout->root, &ax_css_body_style);
 
     flush_line(&ctx);
     layout->width = width;

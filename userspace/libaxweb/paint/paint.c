@@ -60,6 +60,16 @@ static void paint_border(struct axw_paint *paint, int x, int y, int w, int h,
     aw_surface_fill(paint->surf, x + w - 2, y, 2, h, bd); /* right */
 }
 
+static struct axw_font *box_font(struct axw_paint *paint, struct axw_box *box)
+{
+    if (box && box->font)
+        return box->font;
+    if (!paint || !paint->font)
+        return NULL;
+    return axw_font_for(paint->font, box ? box->style.font_size_px : 0,
+                        box ? box->style.font_weight_bold : 0);
+}
+
 static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
                       int oy)
 {
@@ -68,6 +78,7 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
 
     int x = ox + box->x;
     int y = oy + box->y;
+    struct axw_font *font = box_font(paint, box);
 
     if (box->is_hr) {
         aw_surface_fill(paint->surf, x, y, box->w, box->h, box->color);
@@ -84,10 +95,10 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
         if (box->node) {
             char txt[256];
             size_t n = axw_dom_get_text_content(box->node, txt, sizeof(txt));
-            if (n > 0 && n < sizeof(txt)) {
+            if (font && n > 0 && n < sizeof(txt)) {
                 txt[n] = 0;
-                int tw = axw_font_text_width(paint->font, txt);
-                int th = axw_font_line_height(paint->font);
+                int tw = axw_font_text_width(font, txt);
+                int th = axw_font_line_height(font);
                 int tx, ty;
                 if (box->style.text_align_center) {
                     tx = x + (box->w - tw) / 2;
@@ -95,7 +106,7 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
                     tx = x + box->style.padding_px;
                 }
                 ty = y + (box->h - th) / 2;
-                axw_font_draw_text(paint->font, paint->surf, txt, tx, ty, 0xD8DEE9u);
+                axw_font_draw_text(font, paint->surf, txt, tx, ty, 0xD8DEE9u);
             }
         }
         /* Checkbox/radio indicator */
@@ -121,17 +132,19 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
 
         uint32_t fg = box->is_link ? 0x88C0D0u : box->color;
         int tx = x;
+        if (!font)
+            return;
         if (box->style.text_align_center && box->w > 0) {
-            int tw = axw_font_text_width(paint->font, box->text);
+            int tw = axw_font_text_width(font, box->text);
             tx = x + (box->w - tw) / 2;
         } else if (box->style.padding_px > 0) {
             tx = x + box->style.padding_px;
         }
-        axw_font_draw_text(paint->font, paint->surf, box->text, tx, y, fg);
+        axw_font_draw_text(font, paint->surf, box->text, tx, y, fg);
         if (box->is_link) {
             aw_surface_fill(paint->surf, tx,
-                            y + axw_font_line_height(paint->font) - 2,
-                            axw_font_text_width(paint->font, box->text), 1,
+                            y + axw_font_line_height(font) - 2,
+                            axw_font_text_width(font, box->text), 1,
                             0x5E81ACu);
         }
     } else if (box->has_bounds) {

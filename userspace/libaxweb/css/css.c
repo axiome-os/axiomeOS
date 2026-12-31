@@ -23,174 +23,6 @@
 /* built-in tag styles                                                */
 /* ------------------------------------------------------------------ */
 
-static const struct axw_style s_link_style = {
-    .color = C_LINK,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_heading_style = {
-    .color = C_FG,
-    .font_size_px = 24,
-    .font_weight_bold = 1,
-    .display = AXW_DISPLAY_BLOCK,
-    .block = 1,
-    .heading_level = 0,
-    .top_margin_px = 14,
-    .bottom_margin_px = 14,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_para_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_BLOCK,
-    .block = 1,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 14,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_list_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_BLOCK,
-    .block = 1,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 14,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_button_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE_BLOCK,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 1,
-    .padding_px = 4,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_form_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_BLOCK,
-    .block = 1,
-    .heading_level = 0,
-    .top_margin_px = 10,
-    .bottom_margin_px = 10,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_input_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE_BLOCK,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 1,
-    .padding_px = 3,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_textarea_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE_BLOCK,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 1,
-    .padding_px = 3,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_select_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE_BLOCK,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 1,
-    .padding_px = 2,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_label_style = {
-    .color = C_DIM,
-    .font_size_px = 14,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_span_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 0,
-    .display = AXW_DISPLAY_INLINE,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
-static const struct axw_style s_strong_style = {
-    .color = C_FG,
-    .font_size_px = 16,
-    .font_weight_bold = 1,
-    .display = AXW_DISPLAY_INLINE,
-    .block = 0,
-    .heading_level = 0,
-    .top_margin_px = 0,
-    .bottom_margin_px = 0,
-    .border = 0,
-    .padding_px = 0,
-    .text_align_center = 0,
-};
-
 const struct axw_style ax_css_body_style = {
     .color = C_FG,
     .font_size_px = 16,
@@ -293,8 +125,8 @@ static int sel_matches_id(struct axw_dom_node *node, const char *selector)
 }
 
 /* Merge `override` into `base`. Styles produced by declaration parsing carry
-   a set_mask (so explicit zero/false values override); built-in static styles
-   have a zero mask and fall back to the non-zero heuristic. */
+   a set_mask (so explicit zero/false values override); styles without a mask
+   fall back to the non-zero heuristic. */
 static void style_merge(struct axw_style *base, const struct axw_style *override)
 {
     if (!base || !override)
@@ -329,74 +161,118 @@ static void style_merge(struct axw_style *base, const struct axw_style *override
     if (override->text_align_center) base->text_align_center = 1;
 }
 
-/* Compute the final style for a node: tag -> class -> id -> inline. */
-const struct axw_style *ax_css_style_for(struct axw_dom_node *node)
+/* Built-in tag defaults. Applied directly (not via style_merge) so explicit
+   values like block=0 / display=inline are honoured; inherited typography
+   from the parent stays unless the tag changes it (headings, b/strong). */
+static void apply_tag_defaults(struct axw_style *s, const char *t)
 {
-    static struct axw_style merged; /* per-call result */
-    memset(&merged, 0, sizeof(merged));
-    merged = ax_css_body_style; /* start from body defaults */
+    if (!strcmp(t, "a")) {
+        s->display = AXW_DISPLAY_INLINE;
+        s->block = 0;
+        s->color = C_LINK;
+    } else if (t[0] == 'h' && t[1] >= '1' && t[1] <= '6' && t[2] == 0) {
+        static const int sizes[6] = { 32, 26, 22, 20, 18, 16 };
+        int n = t[1] - '0';
+        s->display = AXW_DISPLAY_BLOCK;
+        s->block = 1;
+        s->font_size_px = sizes[n - 1];
+        s->font_weight_bold = 1;
+        s->heading_level = n;
+        s->top_margin_px = 16;
+        s->bottom_margin_px = 16;
+    } else if (!strcmp(t, "p") || !strcmp(t, "div") || !strcmp(t, "section") ||
+               !strcmp(t, "article") || !strcmp(t, "header") || !strcmp(t, "footer") ||
+               !strcmp(t, "nav") || !strcmp(t, "main") || !strcmp(t, "blockquote") ||
+               !strcmp(t, "ul") || !strcmp(t, "ol") || !strcmp(t, "li") ||
+               !strcmp(t, "table") || !strcmp(t, "tr") || !strcmp(t, "pre")) {
+        s->display = AXW_DISPLAY_BLOCK;
+        s->block = 1;
+        s->bottom_margin_px = 14;
+    } else if (!strcmp(t, "br") || !strcmp(t, "hr")) {
+        s->display = AXW_DISPLAY_BLOCK;
+        s->block = 1;
+    } else if (!strcmp(t, "button")) {
+        s->display = AXW_DISPLAY_INLINE_BLOCK;
+        s->block = 0;
+        s->border = 1;
+        s->padding_px = 4;
+    } else if (!strcmp(t, "form") || !strcmp(t, "fieldset")) {
+        s->display = AXW_DISPLAY_BLOCK;
+        s->block = 1;
+        s->top_margin_px = 10;
+        s->bottom_margin_px = 10;
+    } else if (!strcmp(t, "input")) {
+        s->display = AXW_DISPLAY_INLINE_BLOCK;
+        s->block = 0;
+        s->border = 1;
+        s->padding_px = 3;
+    } else if (!strcmp(t, "textarea")) {
+        s->display = AXW_DISPLAY_INLINE_BLOCK;
+        s->block = 0;
+        s->border = 1;
+        s->padding_px = 3;
+    } else if (!strcmp(t, "select")) {
+        s->display = AXW_DISPLAY_INLINE_BLOCK;
+        s->block = 0;
+        s->border = 1;
+        s->padding_px = 2;
+    } else if (!strcmp(t, "label") || !strcmp(t, "span") || !strcmp(t, "em") ||
+               !strcmp(t, "i") || !strcmp(t, "u") || !strcmp(t, "code") ||
+               !strcmp(t, "legend")) {
+        s->display = AXW_DISPLAY_INLINE;
+        s->block = 0;
+    } else if (!strcmp(t, "strong") || !strcmp(t, "b")) {
+        s->display = AXW_DISPLAY_INLINE;
+        s->block = 0;
+        s->font_weight_bold = 1;
+    } else if (!strcmp(t, "head") || !strcmp(t, "title") || !strcmp(t, "meta") ||
+               !strcmp(t, "link") || !strcmp(t, "style") || !strcmp(t, "script") ||
+               !strcmp(t, "noscript")) {
+        s->display = AXW_DISPLAY_NONE;
+        s->block = 0;
+    }
+}
+
+/* Compute the final style for a node given its parent's style. */
+void ax_css_compute_style(struct axw_dom_node *node,
+                          const struct axw_style *parent,
+                          struct axw_style *out)
+{
+    if (!out)
+        return;
+    const struct axw_style *base = parent ? parent : &ax_css_body_style;
+    memset(out, 0, sizeof(*out));
+    /* Inheritable properties. */
+    out->color = base->color;
+    out->font_size_px = base->font_size_px;
+    out->font_weight_bold = base->font_weight_bold;
+    out->text_align_center = base->text_align_center;
+    /* Non-inheritable defaults. */
+    out->display = AXW_DISPLAY_BLOCK;
+    out->block = 1;
 
     if (!node || node->type != AXW_DOM_ELEMENT || !node->tag_name)
-        return &merged;
+        return;
 
-    /* 1. Tag selector (built-in or user rule) */
-    const char *t = node->tag_name;
-
-    if (!strcmp(t, "a"))
-        style_merge(&merged, &s_link_style);
-    else if (t[0] == 'h' && t[1] >= '1' && t[1] <= '4' && t[2] == 0)
-        style_merge(&merged, &s_heading_style);
-    else if (!strcmp(t, "p") || !strcmp(t, "div") || !strcmp(t, "section") ||
-             !strcmp(t, "article") || !strcmp(t, "header") || !strcmp(t, "footer") ||
-             !strcmp(t, "nav") || !strcmp(t, "main") || !strcmp(t, "blockquote"))
-        style_merge(&merged, &s_para_style);
-    else if (!strcmp(t, "ul") || !strcmp(t, "ol") || !strcmp(t, "li") ||
-             !strcmp(t, "table") || !strcmp(t, "tr"))
-        style_merge(&merged, &s_list_style);
-    else if (!strcmp(t, "pre"))
-        style_merge(&merged, &s_para_style);
-    else if (!strcmp(t, "br") || !strcmp(t, "hr"))
-        style_merge(&merged, &s_para_style);
-    else if (!strcmp(t, "button"))
-        style_merge(&merged, &s_button_style);
-    else if (!strcmp(t, "form"))
-        style_merge(&merged, &s_form_style);
-    else if (!strcmp(t, "input"))
-        style_merge(&merged, &s_input_style);
-    else if (!strcmp(t, "textarea"))
-        style_merge(&merged, &s_textarea_style);
-    else if (!strcmp(t, "select"))
-        style_merge(&merged, &s_select_style);
-    else if (!strcmp(t, "label"))
-        style_merge(&merged, &s_label_style);
-    else if (!strcmp(t, "span") || !strcmp(t, "em") || !strcmp(t, "i") ||
-             !strcmp(t, "u") || !strcmp(t, "code"))
-        style_merge(&merged, &s_span_style);
-    else if (!strcmp(t, "strong") || !strcmp(t, "b"))
-        style_merge(&merged, &s_strong_style);
-    else if (!strcmp(t, "fieldset"))
-        style_merge(&merged, &s_para_style);
-    else if (!strcmp(t, "legend"))
-        style_merge(&merged, &s_span_style);
-    else
-        style_merge(&merged, &ax_css_body_style);
+    /* 1. Built-in tag defaults. */
+    apply_tag_defaults(out, node->tag_name);
 
     /* 2. User tag rules */
     for (struct axw_css_rule *r = g_css_rules; r; r = r->next) {
         if (r->type == AXW_SEL_TAG && sel_matches_tag(node, r->selector))
-            style_merge(&merged, &r->style);
+            style_merge(out, &r->style);
     }
 
     /* 3. Class rules */
     for (struct axw_css_rule *r = g_css_rules; r; r = r->next) {
         if (r->type == AXW_SEL_CLASS && sel_matches_class(node, r->selector))
-            style_merge(&merged, &r->style);
+            style_merge(out, &r->style);
     }
 
     /* 4. ID rules */
     for (struct axw_css_rule *r = g_css_rules; r; r = r->next) {
         if (r->type == AXW_SEL_ID && sel_matches_id(node, r->selector))
-            style_merge(&merged, &r->style);
+            style_merge(out, &r->style);
     }
 
     /* 5. Inline style (highest priority) */
@@ -404,9 +280,14 @@ const struct axw_style *ax_css_style_for(struct axw_dom_node *node)
         struct axw_style inline_st;
         memset(&inline_st, 0, sizeof(inline_st));
         if (ax_css_parse_declarations(node->inline_style, &inline_st) == 0)
-            style_merge(&merged, &inline_st);
+            style_merge(out, &inline_st);
     }
+}
 
+const struct axw_style *ax_css_style_for(struct axw_dom_node *node)
+{
+    static struct axw_style merged;
+    ax_css_compute_style(node, NULL, &merged);
     return &merged;
 }
 

@@ -33,6 +33,7 @@ struct axw_box {
     int is_input;         /* input element box */
     int is_select;        /* select element box */
     int has_bounds;       /* 1 once x/y/w/h were computed */
+    struct axw_font *font; /* font resolved for this box's style */
     struct axw_box *parent;
     struct axw_box *first_child;
     struct axw_box *next_sibling;

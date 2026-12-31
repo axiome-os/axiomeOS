@@ -61,6 +61,8 @@ static uint32_t prev_btn;
 /* JS engine. Its doc pointer tracks the current tab's DOM document. */
 static struct axw_js_engine *g_js;
 
+static int tab_w(void);
+
 /* ------------------------------------------------------------------ */
 /* tab lifecycle                                                      */
 /* ------------------------------------------------------------------ */
@@ -176,7 +178,6 @@ static void new_tab(void)
     typing = 1;
     fresh = 1;
     dirty = 1;
-    pending = 1;
 }
 
 static void close_tab(int i)
@@ -283,8 +284,7 @@ static void click(int x, int y)
     dirty = 1;
     if (y < 30) {
         /* tab strip */
-        int tw = (aw_surface_width(aw_window_surface(win)) - 40) / ntabs;
-        if (tw < 190) tw = 190;
+        int tw = tab_w();
         int i = (x - 4) / tw;
         if (i < ntabs) {
             if (x - 4 - i * tw > tw - 26)
@@ -500,20 +500,26 @@ static int load_fonts(void)
     font = axw_font_create();
     if (!font)
         return 0;
-    static const char *paths[] = {
+    static const char *regular[] = {
         "/System/Fonts/DejaVuSans.ttf",
         "/System/Fonts/Twemoji.Mozilla.ttf",
-        "/System/Fonts/Roboto-Bold.ttf",
     };
-    static const int sizes[] = {16, 16, 16};
+    static const char *bold[] = {
+        "/System/Fonts/Roboto-Bold.ttf",
+        "/System/Fonts/DejaVuSans-Bold.ttf",
+    };
     int any = 0;
-    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        if (axw_font_add(font, paths[i], sizes[i]) == 0) {
-            printf("axbrowser: loaded font %s (%dpx)\n", paths[i], sizes[i]);
+    for (size_t i = 0; i < sizeof(regular) / sizeof(regular[0]); i++) {
+        if (axw_font_add(font, regular[i], 16) == 0) {
+            printf("axbrowser: loaded font %s (16px)\n", regular[i]);
             any = 1;
         } else {
-            printf("axbrowser: failed to load font %s\n", paths[i]);
+            printf("axbrowser: failed to load font %s\n", regular[i]);
         }
+    }
+    for (size_t i = 0; i < sizeof(bold) / sizeof(bold[0]); i++) {
+        if (axw_font_add_bold(font, bold[i], 16) == 0)
+            printf("axbrowser: registered bold font %s\n", bold[i]);
     }
     paint = axw_paint_create(aw_window_surface(win), font);
     return any;
@@ -568,11 +574,13 @@ int main(int argc, char **argv)
             handle_event(&ev);
         if (!running)
             break;
-        if (pending) {
+        if (pending && tabs[cur].url[0]) {
             struct tab *t = &tabs[cur];
             tab_load(t);
             pending = 0;
             dirty = 1;
+        } else if (pending) {
+            pending = 0;
         }
         {
             struct tab *t = &tabs[cur];

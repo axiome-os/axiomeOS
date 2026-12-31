@@ -29,7 +29,7 @@ struct axw_style {
     int font_weight_bold;
     enum axw_display display;
     int block;                   /* 1 = block-level (starts on new line) */
-    int heading_level;           /* 1-4 for <h1>..<h4>, 0 otherwise */
+    int heading_level;           /* 1-6 for <h1>..<h6>, 0 otherwise */
     int top_margin_px;
     int bottom_margin_px;
     int border;                  /* 1 = draw a border around the box */
@@ -70,8 +70,15 @@ struct axw_css_rule {
 
 /* ---- public API ------------------------------------------------------- */
 
-/* Return the computed style for `node` (tag -> class -> id -> inline).
-   Never returns NULL. */
+/* Compute the style for `node` given its parent's computed style (NULL for
+   a root). Inheritable properties are inherited; built-in tag defaults,
+   stylesheet rules (tag -> class -> id) and inline style are applied in
+   that order. Never returns NULL. */
+void ax_css_compute_style(struct axw_dom_node *node,
+                          const struct axw_style *parent,
+                          struct axw_style *out);
+
+/* Convenience wrapper: compute style with no parent context. */
 const struct axw_style *ax_css_style_for(struct axw_dom_node *node);
 
 /* Default body style (used as the base for inheritance). */
