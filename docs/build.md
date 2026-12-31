@@ -23,6 +23,21 @@
 | `make distclean` | Remove entire `build/` directory |
 | `make test` | Host-side unit tests (no QEMU needed) |
 
+### Kernel configuration
+
+The kernel is configured Kconfig-style from `kernel/.config` (declarations
+live in `kernel/Kconfig`). Supported options:
+
+| Option | Description |
+|--------|-------------|
+| `CONFIG_GFX` | Graphics subsystem (`gfx/`, `drm/`, framebuffer/splash, virtio-gpu, on-screen bugcheck renderer). |
+| `CONFIG_SERIAL` | Serial console (COM1 UART backend, serial input IRQ, `/dev/ttyS0`). |
+
+Use `make menuconfig` to edit interactively, `make defconfig` to restore
+defaults, or edit `kernel/.config` directly. The generated `autoconf.h` is
+rebuilt only when the configuration changes, triggering a kernel rebuild.
+See [building.md](building.md).
+
 ---
 
 ## Build Flow

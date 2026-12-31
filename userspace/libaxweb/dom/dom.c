@@ -174,16 +174,17 @@ void axw_dom_insert_before(struct axw_dom_node *parent,
     for (struct axw_dom_node *n = parent; n; n = n->parent)
         if (n == child)
             return;
+    if (!ref) {
+        axw_dom_append_child(parent, child);
+        return;
+    }
+    if (ref == child)
+        return;
     g_dom_mutations++;
     if (child->parent)
         axw_dom_remove_child(child->parent, child);
 
     child->parent = parent;
-
-    if (!ref) {
-        axw_dom_append_child(parent, child);
-        return;
-    }
 
     child->next_sibling = ref;
     child->prev_sibling = ref->prev_sibling;

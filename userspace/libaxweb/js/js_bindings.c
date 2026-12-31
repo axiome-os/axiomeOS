@@ -170,6 +170,47 @@ static JSValue js_element_set_class_name(JSContext *ctx, JSValue this_val,
     return JS_UNDEFINED;
 }
 
+/* element.lang — reflects the lang attribute */
+static JSValue js_element_get_lang(JSContext *ctx, JSValue this_val)
+{
+    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    if (!node)
+        return JS_NewString(ctx, "");
+    const char *v = axw_dom_get_attribute(node, "lang");
+    if (!v)
+        return JS_NewString(ctx, "");
+    return JS_NewString(ctx, v);
+}
+
+static JSValue js_element_set_lang(JSContext *ctx, JSValue this_val,
+                                   JSValue val)
+{
+    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    if (!node)
+        return JS_EXCEPTION;
+    const char *s = JS_ToCString(ctx, val);
+    if (!s)
+        return JS_EXCEPTION;
+    axw_dom_set_attribute(node, "lang", s);
+    JS_FreeCString(ctx, s);
+    return JS_UNDEFINED;
+}
+
+/* element.children — element-only child list (returned as an array). */
+static JSValue js_element_get_children(JSContext *ctx, JSValue this_val)
+{
+    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    JSValue arr = JS_NewArray(ctx);
+    if (!node)
+        return arr;
+    uint32_t i = 0;
+    for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling) {
+        if (c->type == AXW_DOM_ELEMENT)
+            JS_SetPropertyUint32(ctx, arr, i++, js_wrap_element(ctx, c));
+    }
+    return arr;
+}
+
 static void html_buf_append(char *buf, size_t cap, size_t *len,
                             const char *s, size_t slen)
 {
@@ -497,6 +538,94 @@ static JSValue js_element_remove_child(JSContext *ctx, JSValue this_val,
     if (!child)
         return JS_EXCEPTION;
     axw_dom_remove_child(parent, child);
+    return JS_UNDEFINED;
+}
+
+/* element.prepend(...nodesOrStrings) — insert at the start of the children. */
+static JSValue js_element_prepend(JSContext *ctx, JSValue this_val,
+                                  int argc, JSValue *argv)
+{
+    struct axw_dom_node *parent = js_get_element(ctx, this_val);
+    if (!parent)
+        return JS_EXCEPTION;
+    struct axw_dom_node *ref = parent->first_child;
+    for (int i = 0; i < argc; i++) {
+        struct axw_dom_node *child = js_get_element(ctx, argv[i]);
+        if (child) {
+            axw_dom_insert_before(parent, child, ref);
+            continue;
+        }
+        if (JS_IsString(argv[i])) {
+            const char *s = JS_ToCString(ctx, argv[i]);
+            if (!s)
+                return JS_EXCEPTION;
+            struct axw_dom_node *tn = axw_dom_node_create(AXW_DOM_TEXT, NULL);
+            if (tn) {
+                tn->text = strdup(s);
+                if (tn->text)
+                    axw_dom_insert_before(parent, tn, ref);
+                else
+                    free(tn);
+            }
+            JS_FreeCString(ctx, s);
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+/* element.insertAdjacentHTML(position, text) */
+static JSValue js_element_insert_adjacent_html(JSContext *ctx,
+                                               JSValue this_val,
+                                               int argc, JSValue *argv)
+{
+    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    if (!node || argc < 2)
+        return JS_EXCEPTION;
+    const char *pos = JS_ToCString(ctx, argv[0]);
+    const char *html = JS_ToCString(ctx, argv[1]);
+    if (!pos || !html) {
+        JS_FreeCString(ctx, pos);
+        JS_FreeCString(ctx, html);
+        return JS_EXCEPTION;
+    }
+
+    struct axw_dom_node *parent = NULL;
+    struct axw_dom_node *before = NULL;
+    if (!strcmp(pos, "beforebegin")) {
+        parent = node->parent;
+        before = node;
+    } else if (!strcmp(pos, "afterbegin")) {
+        parent = node;
+        before = node->first_child;
+    } else if (!strcmp(pos, "beforeend")) {
+        parent = node;
+        before = NULL;
+    } else if (!strcmp(pos, "afterend")) {
+        parent = node->parent;
+        before = node->next_sibling;
+    } else {
+        JS_FreeCString(ctx, pos);
+        JS_FreeCString(ctx, html);
+        return JS_ThrowSyntaxError(ctx, "invalid insertAdjacentHTML position");
+    }
+    JS_FreeCString(ctx, pos);
+    if (!parent) {
+        JS_FreeCString(ctx, html);
+        return JS_UNDEFINED;
+    }
+
+    struct axw_dom_document *frag = ax_html_parse(html);
+    JS_FreeCString(ctx, html);
+    if (!frag)
+        return JS_UNDEFINED;
+    struct axw_dom_node *c = frag->root->first_child;
+    while (c) {
+        struct axw_dom_node *next = c->next_sibling;
+        axw_dom_remove_child(frag->root, c);
+        axw_dom_insert_before(parent, c, before);
+        c = next;
+    }
+    axw_dom_document_free(frag);
     return JS_UNDEFINED;
 }
 
@@ -1516,6 +1645,8 @@ static const JSCFunctionListEntry js_element_proto[] = {
     JS_CFUNC_DEF("removeAttribute", 1, js_element_remove_attribute),
     JS_CFUNC_DEF("appendChild", 1, js_element_append_child),
     JS_CFUNC_DEF("removeChild", 1, js_element_remove_child),
+    JS_CFUNC_DEF("prepend", 0, js_element_prepend),
+    JS_CFUNC_DEF("insertAdjacentHTML", 2, js_element_insert_adjacent_html),
     JS_CFUNC_DEF("addEventListener", 2, js_event_target_add_event_listener),
     JS_CFUNC_DEF("removeEventListener", 2, js_event_target_remove_event_listener),
     JS_CFUNC_DEF("dispatchEvent", 1, js_event_target_dispatch_event),
@@ -1525,6 +1656,8 @@ static const JSCFunctionListEntry js_element_proto[] = {
     JS_CGETSET_DEF("tagName", js_element_get_tag_name, NULL),
     JS_CGETSET_DEF("id", js_element_get_id, js_element_set_id),
     JS_CGETSET_DEF("className", js_element_get_class_name, js_element_set_class_name),
+    JS_CGETSET_DEF("lang", js_element_get_lang, js_element_set_lang),
+    JS_CGETSET_DEF("children", js_element_get_children, NULL),
     JS_CGETSET_DEF("innerHTML", js_element_get_inner_html, js_element_set_inner_html),
     JS_CGETSET_DEF("textContent", js_element_get_text_content, js_element_set_text_content),
     JS_CGETSET_DEF("offsetWidth", js_element_get_offset_width, NULL),
@@ -1936,6 +2069,14 @@ struct axw_js_engine *axw_js_engine_create(struct aw_window *win,
         else
             JS_SetPropertyStr(engine->ctx, navigator, "userAgent",
                 JS_NewString(engine->ctx, "axbrowser/1.0"));
+        JS_SetPropertyStr(engine->ctx, navigator, "language",
+            JS_NewString(engine->ctx, "en-US"));
+        JSValue languages = JS_NewArray(engine->ctx);
+        JS_SetPropertyUint32(engine->ctx, languages, 0,
+            JS_NewString(engine->ctx, "en-US"));
+        JS_SetPropertyUint32(engine->ctx, languages, 1,
+            JS_NewString(engine->ctx, "en"));
+        JS_SetPropertyStr(engine->ctx, navigator, "languages", languages);
     }
     JS_SetPropertyStr(engine->ctx, global, "navigator", navigator);
 

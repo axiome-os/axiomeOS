@@ -34,6 +34,30 @@ Compile only the kernel:
 make kernel
 ```
 
+Subsystems are configured through `kernel/.config`, using the Kconfig syntax
+declared in `kernel/Kconfig`:
+
+```ini
+CONFIG_GFX=y
+CONFIG_SERIAL=y
+```
+
+| Option | Effect |
+|--------|--------|
+| `CONFIG_GFX=n` | Omit the graphics stack (framebuffer console, splash, `gfx/`, `drm/`, virtio-gpu, bugcheck screen renderer). The kernel boots serial-only. |
+| `CONFIG_SERIAL=n` | Omit the 16550 UART backend and serial console (`/dev/ttyS0`, COM1 input IRQ). Console output falls back to the framebuffer. |
+
+Edit the file directly, or use the config targets:
+
+```bash
+make menuconfig      # interactive y/n editor for kernel/.config
+make defconfig       # restore kernel/configs/axiome_defconfig
+make olddefconfig    # fill in missing symbols with Kconfig defaults
+```
+
+The build generates `build/kernel/generated/autoconf.h` from the active
+configuration and rebuilds affected kernel objects when it changes.
+
 ---
 
 ## ISO Image

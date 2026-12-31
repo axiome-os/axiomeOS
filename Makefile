@@ -91,6 +91,12 @@ QEMU_GPU_2D ?= virtio-vga
 # `make run QEMU_CPUS=4` or the `run-smp` convenience target.
 QEMU_CPUS ?= 1
 
+# Kernel subsystem configuration is Kconfig-style: edit kernel/.config or run
+# `make menuconfig` (see kernel/Kconfig and kernel/configs/axiome_defconfig).
+KERNEL_KCONFIG := $(REPO_ROOT)/kernel/Kconfig
+KERNEL_KCONFIG_DEFCONFIG := $(REPO_ROOT)/kernel/configs/axiome_defconfig
+KERNEL_CONFIG := $(REPO_ROOT)/kernel/.config
+
 # Partition geometry (must stay in sync with tools/mkpart.py).
 BOOT_PART_LBA     := 2048
 BOOT_PART_SECTORS := 129024
@@ -111,7 +117,7 @@ DISK_PATH := $(BUILD_DIR)/disk.img
 # of them changes (a userspace .elf or a .kxt), the ROOT partition rebuilds.
 MANIFEST_BINS := $(shell sed -n 's/.*[[:space:]]bin:\([^[:space:]]*\).*/\1/p' root_manifest.txt)
 
-.PHONY: all kernel bootloader userspace toolchain deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage installer preconfig
+.PHONY: all kernel bootloader userspace toolchain deploy iso run run-2d run-3d run-venus run-iso run-fb run-usb run-smp debug test test-hid clean distclean install disk.img assets aximage installer preconfig menuconfig defconfig olddefconfig FORCE
 
 all: iso
 
@@ -132,9 +138,29 @@ toolchain:
 deploy: $(BUILD_DIR)/deploy/aximage $(BUILD_DIR)/deploy/axupdate \
 	$(BUILD_DIR)/deploy/axdeploy $(BUILD_DIR)/deploy/axinstaller
 
+# Kconfig-style kernel configuration: kernel/.config is the source of truth.
+# A changed .config (or Kconfig/defconfig) re-enters the kernel sub-make even
+# when kernel.elf already exists from an unmodified build.
+$(KERNEL_CONFIG): $(KERNEL_KCONFIG_DEFCONFIG)
+	$(PYTHON) $(REPO_ROOT)/tools/kconfig.py --kconfig $(KERNEL_KCONFIG) \
+		--config $@ --defconfig $(KERNEL_KCONFIG_DEFCONFIG) defconfig
+
+menuconfig:
+	$(PYTHON) $(REPO_ROOT)/tools/kconfig.py --kconfig $(KERNEL_KCONFIG) \
+		--config $(KERNEL_CONFIG) --defconfig $(KERNEL_KCONFIG_DEFCONFIG) menuconfig
+
+defconfig:
+	$(PYTHON) $(REPO_ROOT)/tools/kconfig.py --kconfig $(KERNEL_KCONFIG) \
+		--config $(KERNEL_CONFIG) --defconfig $(KERNEL_KCONFIG_DEFCONFIG) defconfig
+
+olddefconfig:
+	$(PYTHON) $(REPO_ROOT)/tools/kconfig.py --kconfig $(KERNEL_KCONFIG) \
+		--config $(KERNEL_CONFIG) --defconfig $(KERNEL_KCONFIG_DEFCONFIG) olddefconfig
+
 # The sub-makes own dependency tracking; the top level only needs to run them
 # before anything compares their outputs (the ESP image, the disk image).
-$(KERNEL_ELF): userspace include/bootsplash_assets.h
+$(KERNEL_ELF): userspace include/bootsplash_assets.h \
+		$(KERNEL_CONFIG) $(KERNEL_KCONFIG) $(KERNEL_KCONFIG_DEFCONFIG)
 	$(MAKE) -C kernel BUILD_DIR=$(BUILD_DIR)/kernel
 
 # Userspace build variables (defined before the target so prerequisites expand at parse time)
