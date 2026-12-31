@@ -34,11 +34,16 @@ struct ft_font {
 static FT_Library s_ft_lib;
 static int s_ft_lib_refs;
 
-/* Ensure the process-wide FreeType library is initialised. */
+/* Ensure the process-wide FreeType library is initialised.  Every
+   successful call takes a reference; ft_lib_release drops one.  A failed
+   font load calls ft_lib_release(), so this must not leave the library
+   with a single shared reference held by all existing faces. */
 static int ft_lib_ensure(void)
 {
-    if (s_ft_lib_refs > 0)
+    if (s_ft_lib_refs > 0) {
+        s_ft_lib_refs++;
         return 0;
+    }
     if (FT_Init_FreeType(&s_ft_lib) != 0)
         return -1;
     s_ft_lib_refs = 1;
