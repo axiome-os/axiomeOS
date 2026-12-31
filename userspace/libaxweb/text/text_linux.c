@@ -119,9 +119,9 @@ int axw_font_text_width(struct axw_font *font, const char *utf8)
         uint32_t cp = 0;
         uint8_t b = *p;
         if (b < 0x80) { cp = b; p++; }
-        else if ((b & 0xE0) == 0xC0) { cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
-        else if ((b & 0xF0) == 0xE0) { cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
-        else if ((b & 0xF8) == 0xF0) { cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
+        else if ((b & 0xE0) == 0xC0) { if (!p[1]) { p++; continue; } cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
+        else if ((b & 0xF0) == 0xE0) { if (!p[1] || !p[2]) { p++; continue; } cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
+        else if ((b & 0xF8) == 0xF0) { if (!p[1] || !p[2] || !p[3]) { p++; continue; } cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
         else { p++; continue; }
         int adv = 0;
         for (int i = 0; i < font->n; i++)
@@ -165,9 +165,9 @@ int axw_font_draw_text(struct axw_font *font, struct aw_surface *surf,
         uint32_t cp = 0;
         uint8_t b = *p;
         if (b < 0x80) { cp = b; p++; }
-        else if ((b & 0xE0) == 0xC0) { cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
-        else if ((b & 0xF0) == 0xE0) { cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
-        else if ((b & 0xF8) == 0xF0) { cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
+        else if ((b & 0xE0) == 0xC0) { if (!p[1]) { p++; continue; } cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
+        else if ((b & 0xF0) == 0xE0) { if (!p[1] || !p[2]) { p++; continue; } cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
+        else if ((b & 0xF8) == 0xF0) { if (!p[1] || !p[2] || !p[3]) { p++; continue; } cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
         else { p++; continue; }
         if (cp == '\n') { cx = x; y += lineh; continue; }
         int drawn = draw_glyph_fallback(font, surf, cp, y, cx, fg);

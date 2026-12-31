@@ -6,6 +6,7 @@
  */
 
 #include "platform/platform.h"
+#include "net/net.h"
 
 #include "axgui.h"
 #include "axw-client.h"
@@ -434,7 +435,7 @@ static int plat_parse_url(const char *url, char *host, size_t hcap,
     } else {
         return -1;
     }
-    const char *slash = strchr(p, '/');
+    const char *slash = strpbrk(p, "/?#");
     size_t hlen;
     if (slash) {
         hlen = (size_t)(slash - p);
@@ -451,36 +452,19 @@ static int plat_parse_url(const char *url, char *host, size_t hcap,
         *port = atoi(colon + 1);
         *colon = 0;
     }
-    size_t plen = strlen(slash);
-    if (plen >= pcap)
-        return -1;
-    memcpy(path, slash, plen + 1);
+    if (*slash == 0) {
+        path[0] = '/';
+        path[1] = 0;
+    } else if (*slash != '/') {
+        if (snprintf(path, pcap, "/%s", slash) >= (int)pcap)
+            return -1;
+    } else {
+        size_t plen = strlen(slash);
+        if (plen >= pcap)
+            return -1;
+        memcpy(path, slash, plen + 1);
+    }
     return 0;
-}
-
-static void plat_join_url(const char *base, const char *ref, char *out)
-{
-    char t[512];
-    const char *h = strstr(base, "://"), *root, *cut;
-    h = h ? h + 3 : base;
-    root = strchr(h, '/');
-    if (strstr(ref, "://"))
-        cut = base;
-    else if (ref[0] == '/' && ref[1] == '/')
-        cut = h - 2;
-    else if (ref[0] == '/')
-        cut = root ? root : base + strlen(base);
-    else if (ref[0] == '?')
-        cut = base + strcspn(base, "?");
-    else
-        cut = root ? strrchr(h, '/') + 1 : base + strlen(base);
-    size_t n = (size_t)(cut - base);
-    memcpy(t, base, n);
-    t[n] = 0;
-    if (!root && ref[0] != '/' && !strstr(ref, "://") && n + 1 < 512)
-        strcat(t, "/");
-    strncat(t, ref, 511 - strlen(t));
-    strcpy(out, t);
 }
 
 /* Case-insensitive prefix test (libc has no strings.h in freestanding). */
@@ -520,11 +504,41 @@ static int plat_tls_write_cb(void *ctx, const unsigned char *buf, size_t len)
     return (int)done;
 }
 
-/* Blocking single-byte reader over a TCP socket. */
-static int read_byte(int fd, unsigned char *b)
+/* Blocking socket/TLS read helpers. For TLS, reads must go through the
+   BearSSL stream I/O context so records are decrypted. */
+static int conn_read_some(int fd, int tls, br_sslio_context *ioc,
+                          void *buf, size_t len)
 {
-    long n = sock_recv(fd, b, 1);
+    if (tls)
+        return br_sslio_read(ioc, buf, len);
+    long n = sock_recv(fd, buf, len);
+    return n < 0 ? -1 : (int)n;
+}
+
+static int conn_read_byte(int fd, int tls, br_sslio_context *ioc,
+                          unsigned char *b)
+{
+    int n = conn_read_some(fd, tls, ioc, b, 1);
     return n > 0 ? 1 : -1;
+}
+
+/* Read one line (without CR/LF) into `line`. Returns length or -1. */
+static int conn_read_line(int fd, int tls, br_sslio_context *ioc,
+                          char *line, size_t cap)
+{
+    size_t n = 0;
+    while (n + 1 < cap) {
+        unsigned char c;
+        if (conn_read_byte(fd, tls, ioc, &c) <= 0)
+            return -1;
+        if (c == '\n')
+            break;
+        line[n++] = (char)c;
+    }
+    line[n] = 0;
+    if (n > 0 && line[n - 1] == '\r')
+        line[n - 1] = 0;
+    return (int)n;
 }
 
 /* ---- fetch (redirects + TLS) --------------------------------------- */
@@ -616,20 +630,10 @@ int aw_http_get(const char *url, char *out, size_t cap)
             }
         }
 
-        /* read status line (byte-by-byte) */
-        {
-            size_t pos = 0;
-            while (pos < sizeof(line) - 1) {
-                unsigned char c;
-                if (read_byte(fd, &c) <= 0) { sock_close(fd); return -1; }
-                line[pos] = (char)c;
-                if (c == '\n' && pos > 0 && line[pos - 1] == '\r') {
-                    line[pos + 1] = 0;
-                    break;
-                }
-                pos++;
-            }
-            line[sizeof(line) - 1] = 0;
+        /* read status line */
+        if (conn_read_line(fd, tls, &ioc, line, sizeof(line)) < 0) {
+            sock_close(fd);
+            return -1;
         }
         char *sp = strchr(line, ' ');
         status = sp ? atoi(sp + 1) : 0;
@@ -638,41 +642,36 @@ int aw_http_get(const char *url, char *out, size_t cap)
         loc[0] = 0;
         int plain = 0;
         for (;;) {
-            size_t hp = 0;
-            while (hp < sizeof(line) - 1) {
-                unsigned char c;
-                if (read_byte(fd, &c) <= 0)
-                    break;
-                line[hp] = (char)c;
-                if (c == '\n' && hp > 0 && line[hp - 1] == '\r') {
-                    line[hp + 1] = 0;
-                    break;
-                }
-                hp++;
-            }
-            line[hp] = 0;
-            if (hp == 0 || (hp == 1 && line[0] == '\n'))
+            if (conn_read_line(fd, tls, &ioc, line, sizeof(line)) < 0)
+                break;
+            if (line[0] == 0)
                 break;
             char *v = strchr(line, ':');
             if (!v)
                 continue;
             for (v++; *v == ' '; v++) {}
-            if (ci_prefix(line, "location:"))
-                strcpy(loc, v);
+            if (ci_prefix(line, "location:")) {
+                strncpy(loc, v, sizeof(loc) - 1);
+                loc[sizeof(loc) - 1] = 0;
+            }
             if (ci_prefix(line, "content-type:") && ci_prefix(v, "text/plain"))
                 plain = 1;
         }
 
         if (status >= 300 && status < 400 && loc[0]) {
             sock_close(fd);
-            plat_join_url(cur, loc, cur);
+            char nexturl[512];
+            if (ax_net_join_url(cur, loc, nexturl, sizeof(nexturl)) != 0)
+                return -1;
+            strcpy(cur, nexturl);
             continue;
         }
 
         /* read body */
         size_t nbody = 0;
         for (;;) {
-            long n = sock_recv(fd, out + nbody, cap - 1 - nbody);
+            int n = conn_read_some(fd, tls, &ioc, out + nbody,
+                                   cap - 1 - nbody);
             if (n <= 0)
                 break;
             nbody += (size_t)n;

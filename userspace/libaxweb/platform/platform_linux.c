@@ -79,25 +79,19 @@ static void surf_fill_rect(struct aw_surface *s, int x0, int y0, int x1, int y1,
 
 struct aw_window *aw_window_create(const char *title, int w, int h)
 {
-    fprintf(stderr, "DEBUG: aw_window_create start\n");
     if (!g_ft_inited) {
         if (FT_Init_FreeType(&g_ft_lib) != 0) {
-            fprintf(stderr, "DEBUG: FT_Init_FreeType failed\n");
             return NULL;
         }
         g_ft_inited = 1;
     }
-    fprintf(stderr, "DEBUG: FT_Init OK\n");
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) < 0) {
-        fprintf(stderr, "DEBUG: SDL_Init failed: %s\n", SDL_GetError());
         return NULL;
     }
-    fprintf(stderr, "DEBUG: SDL_Init OK\n");
 
     struct aw_window *win = calloc(1, sizeof(*win));
     if (!win) {
-        fprintf(stderr, "DEBUG: calloc failed\n");
         return NULL;
     }
 
@@ -106,48 +100,38 @@ struct aw_window *aw_window_create(const char *title, int w, int h)
                                     w, h,
                                     SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!win->sdl_win) {
-        fprintf(stderr, "DEBUG: SDL_CreateWindow failed: %s\n", SDL_GetError());
         free(win); return NULL;
     }
-    fprintf(stderr, "DEBUG: SDL_CreateWindow OK\n");
 
     win->sdl_rnd = SDL_CreateRenderer(win->sdl_win, -1,
                                       SDL_RENDERER_ACCELERATED |
                                       SDL_RENDERER_PRESENTVSYNC);
     if (!win->sdl_rnd) {
-        fprintf(stderr, "DEBUG: SDL_CreateRenderer failed: %s\n", SDL_GetError());
         /* try software renderer */
         win->sdl_rnd = SDL_CreateRenderer(win->sdl_win, -1, SDL_RENDERER_SOFTWARE);
         if (!win->sdl_rnd) {
-            fprintf(stderr, "DEBUG: SDL_CreateRenderer(SOFTWARE) failed: %s\n", SDL_GetError());
             SDL_DestroyWindow(win->sdl_win); free(win); return NULL;
         }
     }
-    fprintf(stderr, "DEBUG: SDL_CreateRenderer OK\n");
 
     win->sdl_tex = SDL_CreateTexture(win->sdl_rnd, SDL_PIXELFORMAT_RGBA8888,
                                      SDL_TEXTUREACCESS_STREAMING, w, h);
     if (!win->sdl_tex) {
-        fprintf(stderr, "DEBUG: SDL_CreateTexture failed: %s\n", SDL_GetError());
         SDL_DestroyRenderer(win->sdl_rnd);
         SDL_DestroyWindow(win->sdl_win); free(win); return NULL;
     }
-    fprintf(stderr, "DEBUG: SDL_CreateTexture OK\n");
 
     win->surf.w = w;
     win->surf.h = h;
     win->surf.pitch = w * 4;
     win->surf.px = calloc(1, (size_t)w * h * 4);
     if (!win->surf.px) {
-        fprintf(stderr, "DEBUG: calloc for surface pixels failed\n");
         SDL_DestroyTexture(win->sdl_tex);
         SDL_DestroyRenderer(win->sdl_rnd);
         SDL_DestroyWindow(win->sdl_win); free(win); return NULL;
     }
-    fprintf(stderr, "DEBUG: calloc surface pixels OK\n");
     win->surf.clip_on = 0;
 
-    fprintf(stderr, "DEBUG: aw_window_create returning win=%p\n", (void*)win);
     return win;
 }
 
@@ -166,18 +150,23 @@ int aw_window_resize(struct aw_window *win, int w, int h)
 {
     if (!win || w < 1 || h < 1)
         return -1;
+    SDL_Texture *new_tex = SDL_CreateTexture(win->sdl_rnd,
+                                             SDL_PIXELFORMAT_RGBA8888,
+                                             SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (!new_tex)
+        return -1;
+    uint32_t *new_px = calloc(1, (size_t)w * (size_t)h * 4);
+    if (!new_px) {
+        SDL_DestroyTexture(new_tex);
+        return -1;
+    }
     SDL_DestroyTexture(win->sdl_tex);
     free(win->surf.px);
-    win->sdl_tex = SDL_CreateTexture(win->sdl_rnd, SDL_PIXELFORMAT_RGBA8888,
-                                     SDL_TEXTUREACCESS_STREAMING, w, h);
-    if (!win->sdl_tex)
-        return -1;
+    win->sdl_tex = new_tex;
+    win->surf.px = new_px;
     win->surf.w = w;
     win->surf.h = h;
     win->surf.pitch = w * 4;
-    win->surf.px = calloc(1, (size_t)w * h * 4);
-    if (!win->surf.px)
-        return -1;
     win->surf.clip_on = 0;
     SDL_SetWindowSize(win->sdl_win, w, h);
     return 0;
@@ -297,9 +286,9 @@ int aw_font_text_width(struct aw_font *f, const char *utf8)
         /* Simple UTF-8 decode */
         uint8_t b = *p;
         if (b < 0x80) { cp = b; p++; }
-        else if ((b & 0xE0) == 0xC0) { cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
-        else if ((b & 0xF0) == 0xE0) { cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
-        else if ((b & 0xF8) == 0xF0) { cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
+        else if ((b & 0xE0) == 0xC0) { if (!p[1]) { p++; continue; } cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
+        else if ((b & 0xF0) == 0xE0) { if (!p[1] || !p[2]) { p++; continue; } cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
+        else if ((b & 0xF8) == 0xF0) { if (!p[1] || !p[2] || !p[3]) { p++; continue; } cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
         else { p++; continue; }
         FT_UInt gi = FT_Get_Char_Index(f->face, cp);
         if (!gi) continue;
@@ -329,9 +318,9 @@ int aw_font_draw_text(struct aw_font *f, struct aw_surface *surf,
         uint32_t cp = 0;
         uint8_t b = *p;
         if (b < 0x80) { cp = b; p++; }
-        else if ((b & 0xE0) == 0xC0) { cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
-        else if ((b & 0xF0) == 0xE0) { cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
-        else if ((b & 0xF8) == 0xF0) { cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
+        else if ((b & 0xE0) == 0xC0) { if (!p[1]) { p++; continue; } cp = (b & 0x1F) << 6 | (p[1] & 0x3F); p += 2; }
+        else if ((b & 0xF0) == 0xE0) { if (!p[1] || !p[2]) { p++; continue; } cp = (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F); p += 3; }
+        else if ((b & 0xF8) == 0xF0) { if (!p[1] || !p[2] || !p[3]) { p++; continue; } cp = (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6 | (p[3] & 0x3F); p += 4; }
         else { p++; continue; }
 
         FT_UInt gi = FT_Get_Char_Index(f->face, cp);
@@ -520,6 +509,7 @@ int aw_http_get(const char *url, char *out, size_t cap)
     if (!url || !out || cap == 0) return -1;
     CURL *curl = curl_easy_init();
     if (!curl) return -1;
+    out[0] = 0;
     struct curl_buf cb;
     cb.data = out;
     cb.len = 0;
@@ -537,8 +527,6 @@ int aw_http_get(const char *url, char *out, size_t cap)
     }
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     CURLcode rc = curl_easy_perform(curl);
     curl_easy_cleanup(curl);
     if (rc != CURLE_OK) return -1;
@@ -573,6 +561,7 @@ void platform_linux_cleanup(void)
     g_plat = NULL;
     if (g_ft_inited && g_ft_lib) FT_Done_FreeType(g_ft_lib);
     g_ft_inited = 0;
+    SDL_Quit();
     curl_global_cleanup();
 }
 
