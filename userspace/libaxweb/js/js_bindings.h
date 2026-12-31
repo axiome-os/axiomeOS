@@ -32,6 +32,10 @@ struct axw_js_engine {
     struct aw_window *win;
     struct axw_dom_document *doc;
     struct axw_layout *layout;    /* current tab's layout (for geometry queries) */
+    int owns_doc;                 /* 1 if doc was created internally */
+    int scroll_y;                 /* current page scroll offset (for hit testing) */
+    int view_top;                 /* viewport top/left offsets of page content */
+    int view_left;
     char base_url[1024];          /* current page URL, for resolving relative script src */
     int running;
     struct axw_timer *timers;   /* pending timer list */
@@ -73,5 +77,11 @@ int axw_js_execute_scripts(struct axw_js_engine *engine,
 /* Fire DOMContentLoaded and load events on the document.
    Call after tab_load() completes so page initialization JS can run. */
 void axw_js_fire_load_event(struct axw_js_engine *engine);
+
+/* Remove all event listeners registered on nodes of `doc` and, if `doc` is
+   the engine's current document, detach it from the engine. Call before
+   freeing a tab's DOM document. */
+void axw_js_forget_document(struct axw_js_engine *engine,
+                            struct axw_dom_document *doc);
 
 #endif /* AXWEB_JS_BINDINGS_H */

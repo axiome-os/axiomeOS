@@ -9,6 +9,7 @@
 #include "js/js_bindings.h"
 
 #include "dom/dom.h"
+#include "html/html.h"
 #include "net/net.h"
 #include "platform/platform.h"
 #include "layout/layout.h"
@@ -113,7 +114,16 @@ static JSValue js_element_get_tag_name(JSContext *ctx, JSValue this_val)
     struct axw_dom_node *node = js_get_element(ctx, this_val);
     if (!node || !node->tag_name)
         return JS_NewString(ctx, "");
-    return JS_NewString(ctx, node->tag_name);
+    char upper[64];
+    size_t n = strlen(node->tag_name);
+    if (n >= sizeof(upper))
+        n = sizeof(upper) - 1;
+    for (size_t i = 0; i < n; i++) {
+        char c = node->tag_name[i];
+        upper[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    upper[n] = 0;
+    return JS_NewString(ctx, upper);
 }
 
 static JSValue js_element_get_id(JSContext *ctx, JSValue this_val)
@@ -160,15 +170,80 @@ static JSValue js_element_set_class_name(JSContext *ctx, JSValue this_val,
     return JS_UNDEFINED;
 }
 
+static void html_buf_append(char *buf, size_t cap, size_t *len,
+                            const char *s, size_t slen)
+{
+    if (*len + slen >= cap)
+        slen = cap - 1 - *len;
+    if ((int)slen > 0) {
+        memcpy(buf + *len, s, slen);
+        *len += slen;
+    }
+    buf[*len] = 0;
+}
+
+static void html_buf_append_escaped(char *buf, size_t cap, size_t *len,
+                                    const char *s, int attr)
+{
+    for (; *s; s++) {
+        const char *rep = NULL;
+        if (*s == '&') rep = "&amp;";
+        else if (*s == '<') rep = "&lt;";
+        else if (*s == '>') rep = "&gt;";
+        else if (attr && *s == '"') rep = "&quot;";
+        if (rep) {
+            html_buf_append(buf, cap, len, rep, strlen(rep));
+        } else {
+            html_buf_append(buf, cap, len, s, 1);
+        }
+    }
+}
+
+static void html_serialize_children(struct axw_dom_node *node, char *buf,
+                                    size_t cap, size_t *len)
+{
+    if (!node)
+        return;
+    for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling) {
+        if (c->type == AXW_DOM_TEXT) {
+            if (c->text)
+                html_buf_append_escaped(buf, cap, len, c->text, 0);
+            continue;
+        }
+        if (c->type != AXW_DOM_ELEMENT || !c->tag_name)
+            continue;
+        html_buf_append(buf, cap, len, "<", 1);
+        html_buf_append(buf, cap, len, c->tag_name, strlen(c->tag_name));
+        for (struct axw_dom_attr *a = c->attributes; a; a = a->next) {
+            html_buf_append(buf, cap, len, " ", 1);
+            html_buf_append(buf, cap, len, a->name, strlen(a->name));
+            html_buf_append(buf, cap, len, "=\"", 2);
+            if (a->value)
+                html_buf_append_escaped(buf, cap, len, a->value, 1);
+            html_buf_append(buf, cap, len, "\"", 1);
+        }
+        html_buf_append(buf, cap, len, ">", 1);
+        if (!strcmp(c->tag_name, "br") || !strcmp(c->tag_name, "hr") ||
+            !strcmp(c->tag_name, "img") || !strcmp(c->tag_name, "input") ||
+            !strcmp(c->tag_name, "meta") || !strcmp(c->tag_name, "link"))
+            continue;
+        html_serialize_children(c, buf, cap, len);
+        html_buf_append(buf, cap, len, "</", 2);
+        html_buf_append(buf, cap, len, c->tag_name, strlen(c->tag_name));
+        html_buf_append(buf, cap, len, ">", 1);
+    }
+}
+
 static JSValue js_element_get_inner_html(JSContext *ctx, JSValue this_val)
 {
     struct axw_dom_node *node = js_get_element(ctx, this_val);
     if (!node)
         return JS_NewString(ctx, "");
-    /* Simple: return text content as innerHTML */
     char buf[4096];
-    size_t n = axw_dom_get_text_content(node, buf, sizeof(buf));
-    return JS_NewStringLen(ctx, buf, n);
+    buf[0] = 0;
+    size_t len = 0;
+    html_serialize_children(node, buf, sizeof(buf), &len);
+    return JS_NewStringLen(ctx, buf, len);
 }
 
 static JSValue js_element_set_inner_html(JSContext *ctx, JSValue this_val,
@@ -180,8 +255,20 @@ static JSValue js_element_set_inner_html(JSContext *ctx, JSValue this_val,
     const char *s = JS_ToCString(ctx, val);
     if (!s)
         return JS_EXCEPTION;
-    axw_dom_set_text_content(node, s);
+    /* Parse the markup as a fragment and move its nodes into `node`. */
+    struct axw_dom_document *frag = ax_html_parse(s);
     JS_FreeCString(ctx, s);
+    if (!frag)
+        return JS_UNDEFINED;
+    axw_dom_clear_children(node);
+    struct axw_dom_node *c = frag->root->first_child;
+    while (c) {
+        struct axw_dom_node *next = c->next_sibling;
+        axw_dom_remove_child(frag->root, c);
+        axw_dom_append_child(node, c);
+        c = next;
+    }
+    axw_dom_document_free(frag);
     return JS_UNDEFINED;
 }
 
@@ -430,11 +517,7 @@ static JSValue js_document_create_element(JSContext *ctx, JSValue this_val,
     JS_FreeCString(ctx, tag);
     if (!node)
         return JS_EXCEPTION;
-    /* Attach to body by default; if no body exists, attach to document root */
-    if (engine->doc->body)
-        axw_dom_append_child(engine->doc->body, node);
-    else
-        axw_dom_append_child(engine->doc->root, node);
+    /* Detached until the caller inserts it via appendChild(). */
     return js_wrap_element(ctx, node);
 }
 
@@ -509,9 +592,20 @@ static JSValue js_document_get_elements_by_class_name(JSContext *ctx,
                                                       JSValue this_val,
                                                       int argc, JSValue *argv)
 {
-    /* Stub: return an empty array */
-    (void)argc; (void)argv;
-    return JS_NewArray(ctx);
+    struct axw_js_engine *engine = JS_GetContextOpaque(ctx);
+    if (!engine || !engine->doc || argc < 1)
+        return JS_NewArray(ctx);
+    const char *cls = JS_ToCString(ctx, argv[0]);
+    if (!cls)
+        return JS_NewArray(ctx);
+    struct axw_dom_node *results[64];
+    int n = axw_dom_get_elements_by_class_name(engine->doc->root, cls,
+                                               results, 64);
+    JS_FreeCString(ctx, cls);
+    JSValue arr = JS_NewArray(ctx);
+    for (int i = 0; i < n; i++)
+        JS_SetPropertyUint32(ctx, arr, i, js_wrap_element(ctx, results[i]));
+    return arr;
 }
 
 /* ------------------------------------------------------------------ */
@@ -525,27 +619,27 @@ static int selector_match_tag(const char *sel, const char *tag)
     return tag && n > 0 && strncmp(sel, tag, n) == 0 && tag[n] == 0;
 }
 
-static int selector_match_id(const char *sel, struct axw_dom_node *node)
+static int selector_match_id_part(const char *start, size_t len,
+                                  struct axw_dom_node *node)
 {
     if (!node || !node->id)
         return 0;
-    return strcmp(sel + 1, node->id) == 0; /* sel starts with '#' */
+    return strlen(node->id) == len && strncmp(node->id, start, len) == 0;
 }
 
-static int selector_match_class(const char *sel, struct axw_dom_node *node)
+static int selector_match_class_part(const char *start, size_t len,
+                                     struct axw_dom_node *node)
 {
     if (!node || !node->class_name)
         return 0;
-    /* sel starts with '.'; match if class_name contains the class */
-    const char *cls = sel + 1;
     const char *p = node->class_name;
     while (*p) {
-        /* skip leading spaces */
-        while (*p == ' ') p++;
-        const char *start = p;
-        while (*p && *p != ' ') p++;
-        size_t len = (size_t)(p - start);
-        if (len == strlen(cls) && strncmp(start, cls, len) == 0)
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+            p++;
+        const char *s = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+            p++;
+        if ((size_t)(p - s) == len && strncmp(s, start, len) == 0)
             return 1;
     }
     return 0;
@@ -557,37 +651,37 @@ static int selector_matches(const char *sel, struct axw_dom_node *node)
     if (!sel || !sel[0] || !node || node->type != AXW_DOM_ELEMENT)
         return 0;
 
-    /* Parse a sequence of simple selectors: [tag] [#id] [.class]* */
+    /* Parse a sequence of simple selectors: [tag][#id][.class]* */
     const char *p = sel;
-    int matched_tag = 1;
-    int matched_id = 1;
-    /* We'll track whether we saw each type */
-    int saw_tag = 0, saw_id = 0;
-
     while (*p) {
         if (*p == '#') {
-            saw_id = 1;
-            if (!selector_match_id(p, node)) return 0;
             p++;
+            const char *start = p;
             while (*p && *p != '.' && *p != '#') p++;
+            if (p == start ||
+                !selector_match_id_part(start, (size_t)(p - start), node))
+                return 0;
         } else if (*p == '.') {
-            if (!selector_match_class(p, node)) return 0;
             p++;
+            const char *start = p;
             while (*p && *p != '.' && *p != '#') p++;
+            if (p == start ||
+                !selector_match_class_part(start, (size_t)(p - start), node))
+                return 0;
         } else {
-            /* tag name */
-            saw_tag = 1;
             const char *start = p;
             while (*p && *p != '.' && *p != '#') p++;
             size_t nlen = (size_t)(p - start);
+            if (nlen == 0 || nlen >= 64)
+                return 0;
             char tagbuf[64];
-            if (nlen >= sizeof(tagbuf)) return 0;
             memcpy(tagbuf, start, nlen);
             tagbuf[nlen] = 0;
-            /* lowercase */
             for (char *q = tagbuf; *q; q++)
                 if (*q >= 'A' && *q <= 'Z') *q += 32;
-            if (!selector_match_tag(tagbuf, node->tag_name)) return 0;
+            if (!(tagbuf[0] == '*' && tagbuf[1] == 0) &&
+                !selector_match_tag(tagbuf, node->tag_name))
+                return 0;
         }
     }
     return 1;
@@ -730,7 +824,12 @@ static JSValue js_xhr_create(JSContext *ctx, JSValue this_val,
     xhr->next = g_xhr_list;
     g_xhr_list = xhr;
 
-    JSValue obj = JS_NewObject(ctx);
+    JSValue obj = JS_NewObjectClass(ctx, js_xhr_class_id);
+    if (JS_IsException(obj)) {
+        g_xhr_list = xhr->next;
+        free(xhr);
+        return obj;
+    }
     /* Store the xhr pointer as opaque */
     JS_SetOpaque(obj, xhr);
     return obj;
@@ -862,10 +961,12 @@ static JSValue js_xhr_get_onreadystatechange(JSContext *ctx, JSValue this_val)
 /* classList working implementation                                   */
 /* ------------------------------------------------------------------ */
 
-static JSValue js_element_class_list_add(JSContext *ctx, JSValue this_val,
-                                         int argc, JSValue *argv)
+static JSValue js_element_class_list_add(JSContext *ctx, JSValueConst this_val,
+                                         int argc, JSValueConst *argv,
+                                         int magic, JSValue *func_data)
 {
-    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    (void)this_val; (void)magic;
+    struct axw_dom_node *node = func_data ? js_get_element(ctx, func_data[0]) : NULL;
     if (!node || argc < 1)
         return JS_UNDEFINED;
     const char *cls = JS_ToCString(ctx, argv[0]);
@@ -898,10 +999,12 @@ static JSValue js_element_class_list_add(JSContext *ctx, JSValue this_val,
     return JS_UNDEFINED;
 }
 
-static JSValue js_element_class_list_remove(JSContext *ctx, JSValue this_val,
-                                            int argc, JSValue *argv)
+static JSValue js_element_class_list_remove(JSContext *ctx, JSValueConst this_val,
+                                            int argc, JSValueConst *argv,
+                                            int magic, JSValue *func_data)
 {
-    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    (void)this_val; (void)magic;
+    struct axw_dom_node *node = func_data ? js_get_element(ctx, func_data[0]) : NULL;
     if (!node || argc < 1)
         return JS_UNDEFINED;
     const char *cls = JS_ToCString(ctx, argv[0]);
@@ -929,10 +1032,12 @@ static JSValue js_element_class_list_remove(JSContext *ctx, JSValue this_val,
     return JS_UNDEFINED;
 }
 
-static JSValue js_element_class_list_contains(JSContext *ctx, JSValue this_val,
-                                              int argc, JSValue *argv)
+static JSValue js_element_class_list_contains(JSContext *ctx, JSValueConst this_val,
+                                              int argc, JSValueConst *argv,
+                                              int magic, JSValue *func_data)
 {
-    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    (void)this_val; (void)magic;
+    struct axw_dom_node *node = func_data ? js_get_element(ctx, func_data[0]) : NULL;
     if (!node || argc < 1)
         return JS_FALSE;
     const char *cls = JS_ToCString(ctx, argv[0]);
@@ -1085,8 +1190,15 @@ static JSValue js_element_scroll_into_view(JSContext *ctx, JSValue this_val,
 static JSValue js_element_matches(JSContext *ctx, JSValue this_val,
                                   int argc, JSValue *argv)
 {
-    (void)ctx; (void)this_val; (void)argc; (void)argv;
-    return JS_FALSE;
+    struct axw_dom_node *node = js_get_element(ctx, this_val);
+    if (!node || argc < 1)
+        return JS_FALSE;
+    const char *sel = JS_ToCString(ctx, argv[0]);
+    if (!sel)
+        return JS_FALSE;
+    int ok = selector_matches(sel, node);
+    JS_FreeCString(ctx, sel);
+    return JS_NewBool(ctx, ok);
 }
 
 /* element.webkitRequestFullScreen() — no-op stub for fullscreen API */
@@ -1152,10 +1264,16 @@ static JSValue js_element_get_bounding_client_rect(JSContext *ctx,
         return JS_NewObject(ctx);
 
     JSValue obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, obj, "x", JS_NewInt32(ctx, box->x));
-    JS_SetPropertyStr(ctx, obj, "y", JS_NewInt32(ctx, box->y));
+    int vx = box->x + engine->view_left;
+    int vy = box->y + engine->view_top - engine->scroll_y;
+    JS_SetPropertyStr(ctx, obj, "x", JS_NewInt32(ctx, vx));
+    JS_SetPropertyStr(ctx, obj, "y", JS_NewInt32(ctx, vy));
     JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, box->w));
     JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, box->h));
+    JS_SetPropertyStr(ctx, obj, "left", JS_NewInt32(ctx, vx));
+    JS_SetPropertyStr(ctx, obj, "top", JS_NewInt32(ctx, vy));
+    JS_SetPropertyStr(ctx, obj, "right", JS_NewInt32(ctx, vx + box->w));
+    JS_SetPropertyStr(ctx, obj, "bottom", JS_NewInt32(ctx, vy + box->h));
     return obj;
 }
 
@@ -1188,9 +1306,13 @@ static JSValue js_element_get_offset_height(JSContext *ctx, JSValue this_val)
 static JSValue js_element_get_class_list(JSContext *ctx, JSValue this_val)
 {
     JSValue cl = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, cl, "add", JS_NewCFunction(ctx, js_element_class_list_add, "add", 1));
-    JS_SetPropertyStr(ctx, cl, "remove", JS_NewCFunction(ctx, js_element_class_list_remove, "remove", 1));
-    JS_SetPropertyStr(ctx, cl, "contains", JS_NewCFunction(ctx, js_element_class_list_contains, "contains", 1));
+    JSValue data[1] = { this_val };
+    JS_SetPropertyStr(ctx, cl, "add",
+        JS_NewCFunctionData(ctx, js_element_class_list_add, 1, 0, 1, data));
+    JS_SetPropertyStr(ctx, cl, "remove",
+        JS_NewCFunctionData(ctx, js_element_class_list_remove, 1, 0, 1, data));
+    JS_SetPropertyStr(ctx, cl, "contains",
+        JS_NewCFunctionData(ctx, js_element_class_list_contains, 1, 0, 1, data));
     return cl;
 }
 
@@ -1231,13 +1353,17 @@ struct axw_listener_entry {
 };
 
 static struct axw_listener_entry *g_listeners = NULL;
+static JSContext *g_listener_ctx = NULL;
 
 static void add_listener(struct axw_dom_node *node, const char *type,
                          JSValue handler)
 {
     struct axw_listener_entry *e = calloc(1, sizeof(*e));
-    if (!e)
+    if (!e) {
+        if (g_listener_ctx)
+            JS_FreeValue(g_listener_ctx, handler);
         return;
+    }
     e->node = node;
     e->type = strdup(type);
     e->handler = handler;
@@ -1252,12 +1378,52 @@ static void remove_listener(struct axw_dom_node *node, const char *type)
         if ((*pp)->node == node && !strcmp((*pp)->type, type)) {
             struct axw_listener_entry *e = *pp;
             *pp = e->next;
+            if (g_listener_ctx)
+                JS_FreeValue(g_listener_ctx, e->handler);
             free(e->type);
             free(e);
             return;
         }
         pp = &(*pp)->next;
     }
+}
+
+/* Drop all listeners (freeing their JS references). */
+static void clear_all_listeners(void)
+{
+    struct axw_listener_entry *e = g_listeners;
+    g_listeners = NULL;
+    while (e) {
+        struct axw_listener_entry *next = e->next;
+        if (g_listener_ctx)
+            JS_FreeValue(g_listener_ctx, e->handler);
+        free(e->type);
+        free(e);
+        e = next;
+    }
+}
+
+/* Remove listeners attached to `node` or any of its descendants. */
+static void remove_listeners_in_tree(struct axw_dom_node *node)
+{
+    if (!node)
+        return;
+    /* Remove listeners registered on this exact node. */
+    struct axw_listener_entry **pp = &g_listeners;
+    while (*pp) {
+        if ((*pp)->node == node) {
+            struct axw_listener_entry *e = *pp;
+            *pp = e->next;
+            if (g_listener_ctx)
+                JS_FreeValue(g_listener_ctx, e->handler);
+            free(e->type);
+            free(e);
+        } else {
+            pp = &(*pp)->next;
+        }
+    }
+    for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
+        remove_listeners_in_tree(c);
 }
 
 static JSValue find_handler(struct axw_dom_node *node, const char *type)
@@ -1267,6 +1433,31 @@ static JSValue find_handler(struct axw_dom_node *node, const char *type)
             return e->handler;
     }
     return JS_NULL;
+}
+
+/* Log and free any pending JS exception. */
+static void js_report_exception(JSContext *ctx)
+{
+    if (!ctx)
+        return;
+    JSValue err = JS_GetException(ctx);
+    const char *msg = JS_ToCString(ctx, err);
+    aw_log("JS error: %s\n", msg ? msg : "unknown");
+    JS_FreeCString(ctx, msg);
+    JS_FreeValue(ctx, err);
+}
+
+/* Invoke a JS handler, ignoring its return value but reporting exceptions. */
+static void js_call_handler(JSContext *ctx, JSValue handler, int argc,
+                            JSValueConst *argv)
+{
+    if (!ctx || JS_IsNull(handler) || JS_IsUndefined(handler) ||
+        !JS_IsFunction(ctx, handler))
+        return;
+    JSValue ret = JS_Call(ctx, handler, JS_NULL, argc, argv);
+    if (JS_IsException(ret))
+        js_report_exception(ctx);
+    JS_FreeValue(ctx, ret);
 }
 
 /* Event target methods */
@@ -1347,7 +1538,6 @@ static const JSCFunctionListEntry js_element_proto[] = {
     JS_CFUNC_DEF("querySelector", 1, js_element_query_selector),
     JS_CFUNC_DEF("querySelectorAll", 1, js_element_query_selector_all),
     JS_CFUNC_DEF("webkitRequestFullScreen", 0, js_element_webkit_request_fullscreen),
-    JS_CFUNC_DEF("__proto__", 0, NULL), /* placeholder */
 };
 
 static const JSCFunctionListEntry js_document_proto[] = {
@@ -1506,7 +1696,9 @@ static void pump_timers(struct axw_js_engine *engine)
         /* Remove from list */
         *pp = t->next;
 
-        JSValue callback = t->callback;
+        /* Hold our own reference to the callback for the duration of the
+           call; the timer keeps (repeated) or releases (one-shot) its ref. */
+        JSValue callback = JS_DupValue(engine->ctx, t->callback);
         int repeated = t->repeated;
         int64_t delay_ms = t->delay_ms;
 
@@ -1517,13 +1709,13 @@ static void pump_timers(struct axw_js_engine *engine)
             engine->timers = t;
             pp = &engine->timers;
         } else {
-            t->callback = JS_UNDEFINED; /* prevent double-free */
+            JS_FreeValue(engine->ctx, t->callback);
+            t->callback = JS_UNDEFINED;
             free(t);
         }
 
         /* Fire the callback */
-        JSValue args[1] = { JS_UNDEFINED };
-        JSValue ret = JS_Call(engine->ctx, callback, JS_NULL, 0, args);
+        JSValue ret = JS_Call(engine->ctx, callback, JS_NULL, 0, NULL);
         if (JS_IsException(ret)) {
             JSValue err = JS_GetException(engine->ctx);
             const char *msg = JS_ToCString(engine->ctx, err);
@@ -1545,8 +1737,11 @@ static void pump_timers(struct axw_js_engine *engine)
 
 static JSValue js_window_get_location(JSContext *ctx, JSValue this_val)
 {
-    /* Return location as a string (the current URL) */
-    return JS_NewString(ctx, "http://example.com");
+    (void)this_val;
+    struct axw_js_engine *engine = JS_GetContextOpaque(ctx);
+    if (!engine || !engine->base_url[0])
+        return JS_NewString(ctx, "about:blank");
+    return JS_NewString(ctx, engine->base_url);
 }
 
 static JSValue js_global_log(JSContext *ctx, JSValue this_val,
@@ -1619,10 +1814,13 @@ struct axw_js_engine *axw_js_engine_create(struct aw_window *win,
 
     /* Create a default DOM document if none provided.
        tab_load() will replace this with the current tab's document. */
-    if (doc)
+    if (doc) {
         engine->doc = doc;
-    else
+        engine->owns_doc = 0;
+    } else {
         engine->doc = axw_dom_document_create();
+        engine->owns_doc = 1;
+    }
 
     engine->rt = JS_NewRuntime();
     if (!engine->rt)
@@ -1632,6 +1830,7 @@ struct axw_js_engine *axw_js_engine_create(struct aw_window *win,
         goto fail;
 
     JS_SetContextOpaque(engine->ctx, engine);
+    g_listener_ctx = engine->ctx;
 
     /* Register JS classes */
     if (JS_NewClassID(JS_GetRuntime(engine->ctx), &js_dom_element_class_id) < 0)
@@ -1659,10 +1858,11 @@ struct axw_js_engine *axw_js_engine_create(struct aw_window *win,
        have the right methods */
     JS_SetClassProto(engine->ctx, js_dom_element_class_id,
                      JS_NewObject(engine->ctx));
-    JS_SetPropertyFunctionList(engine->ctx,
-        JS_GetClassProto(engine->ctx, js_dom_element_class_id),
-        js_element_proto,
-        sizeof(js_element_proto) / sizeof(js_element_proto[0]));
+    JSValue element_proto = JS_GetClassProto(engine->ctx, js_dom_element_class_id);
+    JS_SetPropertyFunctionList(engine->ctx, element_proto, js_element_proto,
+                               sizeof(js_element_proto) /
+                               sizeof(js_element_proto[0]));
+    JS_FreeValue(engine->ctx, element_proto);
 
     JS_SetClassProto(engine->ctx, js_dom_node_list_class_id,
                      JS_NewObject(engine->ctx));
@@ -1672,10 +1872,10 @@ struct axw_js_engine *axw_js_engine_create(struct aw_window *win,
 
     JS_SetClassProto(engine->ctx, js_xhr_class_id,
                      JS_NewObject(engine->ctx));
-    JS_SetPropertyFunctionList(engine->ctx,
-        JS_GetClassProto(engine->ctx, js_xhr_class_id),
-        js_xhr_proto,
-        sizeof(js_xhr_proto) / sizeof(js_xhr_proto[0]));
+    JSValue xhr_proto = JS_GetClassProto(engine->ctx, js_xhr_class_id);
+    JS_SetPropertyFunctionList(engine->ctx, xhr_proto, js_xhr_proto,
+                               sizeof(js_xhr_proto) / sizeof(js_xhr_proto[0]));
+    JS_FreeValue(engine->ctx, xhr_proto);
 
     /* Create global object with window/document */
     JSValue global = JS_GetGlobalObject(engine->ctx);
@@ -1755,10 +1955,6 @@ struct axw_js_engine *axw_js_engine_create(struct aw_window *win,
     }
     JS_FreeValue(engine->ctx, promise_ctor);
 
-    /* Window location */
-    JS_SetPropertyStr(engine->ctx, window, "location",
-                      JS_NewString(engine->ctx, "http://example.com"));
-
     /* Note: do not free 'global' here - it is ctx->global_obj which is
        owned by the JSContext and freed by JS_FreeContext. */
 
@@ -1774,6 +1970,12 @@ void axw_js_engine_destroy(struct axw_js_engine *engine)
     if (!engine)
         return;
 
+    /* Drop all DOM event listeners while the context is still alive. */
+    if (engine->ctx)
+        g_listener_ctx = engine->ctx;
+    clear_all_listeners();
+    g_listener_ctx = NULL;
+
     /* Free pending timers (need valid context for JS_FreeValue) */
     struct axw_timer *t = engine->timers;
     while (t) {
@@ -1784,8 +1986,9 @@ void axw_js_engine_destroy(struct axw_js_engine *engine)
         t = next;
     }
 
-    /* Free the default DOM document (tab_load() may have replaced it) */
-    if (engine->doc)
+    /* Only free the internal default document; tab documents are owned by
+       the browser and must outlive the engine's engine->doc pointer. */
+    if (engine->doc && engine->owns_doc)
         axw_dom_document_free(engine->doc);
 
     if (engine->ctx) {
@@ -1870,11 +2073,8 @@ void axw_js_dispatch_click(struct axw_js_engine *engine, int x, int y)
     if (!engine || !engine->doc || !engine->layout)
         return;
 
-    struct aw_surface *surf = aw_window_surface(engine->win);
-    int w = aw_surface_width(surf);
-    int h = aw_surface_height(surf);
     int px0 = x - 24; /* AXWEB_LAYOUT_PAD_X */
-    int py0 = y - 66; /* TOP */
+    int py0 = y - 66 + engine->scroll_y; /* TOP */
 
     /* Hit-test: find the deepest layout box containing (px0, py0). */
     struct axw_box *hit = NULL;
@@ -1886,22 +2086,21 @@ void axw_js_dispatch_click(struct axw_js_engine *engine, int x, int y)
         if (!b)
             continue;
         int bx = b->x, by = b->y, bw = b->w, bh = b->h;
-        if (px0 >= bx && px0 < bx + bw && py0 >= by && py0 < by + bh) {
+        if (b->has_bounds && bw > 0 && bh > 0 &&
+            px0 >= bx && px0 < bx + bw && py0 >= by && py0 < by + bh) {
             hit = b; /* keep going deeper */
         }
-        /* Push children in reverse so first child is processed first */
         for (struct axw_box *c = b->first_child; c; c = c->next_sibling) {
             if (sp < 256)
                 stack[sp++] = c;
         }
     }
 
+    /* Bubble from the hit node up through its ancestors. */
     struct axw_dom_node *target = hit ? hit->node : NULL;
     if (!target)
         target = engine->doc->body;
-
-    if (target) {
-        /* Skip disabled buttons */
+    while (target && target->type != AXW_DOM_DOCUMENT) {
         if (target->type == AXW_DOM_ELEMENT && target->tag_name &&
             !strcmp(target->tag_name, "button") &&
             axw_dom_get_attribute(target, "disabled"))
@@ -1909,10 +2108,14 @@ void axw_js_dispatch_click(struct axw_js_engine *engine, int x, int y)
         JSValue handler = find_handler(target, "click");
         if (!JS_IsNull(handler)) {
             JSValue event = JS_NewObjectClass(engine->ctx, js_event_class_id);
+            JS_SetPropertyStr(engine->ctx, event, "type",
+                              JS_NewString(engine->ctx, "click"));
             JSValue args[1] = { event };
-            JS_Call(engine->ctx, handler, JS_NULL, 1, args);
+            js_call_handler(engine->ctx, handler, 1, args);
             JS_FreeValue(engine->ctx, event);
+            return;
         }
+        target = target->parent;
     }
 }
 
@@ -1931,8 +2134,10 @@ void axw_js_fire_load_event(struct axw_js_engine *engine)
     JSValue handler = find_handler(engine->doc->root, "DOMContentLoaded");
     if (!JS_IsNull(handler)) {
         JSValue event = JS_NewObjectClass(engine->ctx, js_event_class_id);
+        JS_SetPropertyStr(engine->ctx, event, "type",
+                          JS_NewString(engine->ctx, "DOMContentLoaded"));
         JSValue args[1] = { event };
-        JS_Call(engine->ctx, handler, JS_NULL, 1, args);
+        js_call_handler(engine->ctx, handler, 1, args);
         JS_FreeValue(engine->ctx, event);
     }
 
@@ -1940,8 +2145,10 @@ void axw_js_fire_load_event(struct axw_js_engine *engine)
     handler = find_handler(engine->doc->root, "load");
     if (!JS_IsNull(handler)) {
         JSValue event = JS_NewObjectClass(engine->ctx, js_event_class_id);
+        JS_SetPropertyStr(engine->ctx, event, "type",
+                          JS_NewString(engine->ctx, "load"));
         JSValue args[1] = { event };
-        JS_Call(engine->ctx, handler, JS_NULL, 1, args);
+        js_call_handler(engine->ctx, handler, 1, args);
         JS_FreeValue(engine->ctx, event);
     }
 }
@@ -2015,4 +2222,19 @@ int axw_js_register_timers(struct axw_js_engine *engine)
     (void)engine;
     /* timers already registered as global functions */
     return 0;
+}
+
+void axw_js_forget_document(struct axw_js_engine *engine,
+                            struct axw_dom_document *doc)
+{
+    if (!doc)
+        return;
+    if (engine && engine->ctx && !g_listener_ctx)
+        g_listener_ctx = engine->ctx;
+    if (doc->root)
+        remove_listeners_in_tree(doc->root);
+    if (engine && engine->doc == doc) {
+        engine->doc = NULL;
+        engine->layout = NULL;
+    }
 }
