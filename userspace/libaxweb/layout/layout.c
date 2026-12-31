@@ -32,11 +32,14 @@ static struct axw_box *box_create(struct axw_dom_node *node,
     if (!b)
         return NULL;
     b->node = node;
-    b->style = style ? style : &ax_css_body_style;
-    b->color = b->style->color;
+    if (style)
+        b->style = *style;
+    else
+        b->style = ax_css_body_style;
+    b->color = b->style.color;
     b->is_link = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
                  !strcmp(node->tag_name, "a");
-    b->is_block = b->style->block;
+    b->is_block = b->style.block;
     b->is_hr = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
                !strcmp(node->tag_name, "hr");
     b->is_button = node && node->type == AXW_DOM_ELEMENT && node->tag_name &&
@@ -54,6 +57,7 @@ static void box_append(struct axw_box *parent, struct axw_box *child)
 {
     if (!parent || !child)
         return;
+    child->parent = parent;
     if (!parent->first_child) {
         parent->first_child = child;
     } else {
@@ -61,6 +65,32 @@ static void box_append(struct axw_box *parent, struct axw_box *child)
         while (c->next_sibling)
             c = c->next_sibling;
         c->next_sibling = child;
+    }
+}
+
+/* Grow `box` and its ancestor chain to include the given rect. */
+static void box_expand(struct axw_box *box, int x, int y, int w, int h)
+{
+    if (!box || w <= 0 || h <= 0)
+        return;
+    while (box) {
+        if (!box->has_bounds) {
+            box->x = x;
+            box->y = y;
+            box->w = w;
+            box->h = h;
+            box->has_bounds = 1;
+        } else {
+            int x0 = box->x < x ? box->x : x;
+            int y0 = box->y < y ? box->y : y;
+            int x1 = box->x + box->w > x + w ? box->x + box->w : x + w;
+            int y1 = box->y + box->h > y + h ? box->y + box->h : y + h;
+            box->x = x0;
+            box->y = y0;
+            box->w = x1 - x0;
+            box->h = y1 - y0;
+        }
+        box = box->parent;
     }
 }
 
@@ -104,6 +134,9 @@ static void flush_line(struct layout_ctx *ctx)
         b->x = b->x; /* already set */
         b->y = line_y;
         b->h = line_h;
+        b->has_bounds = 1;
+        if (b->text && b->parent)
+            box_expand(b->parent, b->x, line_y, b->w, line_h);
     }
     ctx->pen_y += line_h + 4; /* inter-line gap */
     ctx->line_h = 0;
@@ -210,6 +243,7 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
                 wb->is_link = node->parent && node->parent->type == AXW_DOM_ELEMENT &&
                               node->parent->tag_name &&
                               !strcmp(node->parent->tag_name, "a");
+                wb->parent = parent_box;
                 add_inline(ctx, wb);
             }
             free(word);
@@ -221,6 +255,9 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
     struct axw_box *ebox = box_create(node, style);
     if (!ebox)
         return;
+    int s_top = style->top_margin_px;
+    int s_bottom = style->bottom_margin_px;
+    uint32_t s_color = style->color;
     if (parent_box)
         box_append(parent_box, ebox);
     else
@@ -236,7 +273,10 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         ebox->y = ctx->pen_y;
         ebox->w = ctx->width;
         ebox->h = 1;
+        ebox->has_bounds = 1;
         ebox->color = 0x2B3B55u; /* C_TAB */
+        if (ebox->parent)
+            box_expand(ebox->parent, ebox->x, ebox->y, ebox->w, ebox->h);
         ctx->pen_y += 14;
         return;
     }
@@ -264,10 +304,12 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         ebox->y = ctx->pen_y;
         ebox->w = tw + 20; /* horizontal padding */
         ebox->h = bh + 10; /* vertical padding */
-        ebox->color = style->color;
+        ebox->has_bounds = 1;
+        ebox->color = s_color;
+        if (ebox->h > ctx->line_h)
+            ctx->line_h = ebox->h;
 
         ctx->pen_x = ebox->x + ebox->w + 8; /* gap after button */
-        ctx->pen_y = ctx->pen_y; /* button stays on current line */
         /* Button paints its own text; do not recurse into children. */
         return;
     }
@@ -287,7 +329,10 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         ebox->y = ctx->pen_y;
         ebox->w = tw + 2 * style->padding_px + 4;
         ebox->h = bh + 2 * style->padding_px + 4;
-        ebox->color = style->color;
+        ebox->has_bounds = 1;
+        ebox->color = s_color;
+        if (ebox->h > ctx->line_h)
+            ctx->line_h = ebox->h;
         ctx->pen_x = ebox->x + ebox->w + 8;
         /* Do not recurse into children; paint renders the text directly. */
         return;
@@ -306,7 +351,10 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         ebox->y = ctx->pen_y;
         ebox->w = tw + 2 * style->padding_px + 4;
         ebox->h = bh + 2 * style->padding_px + 4;
-        ebox->color = style->color;
+        ebox->has_bounds = 1;
+        ebox->color = s_color;
+        if (ebox->h > ctx->line_h)
+            ctx->line_h = ebox->h;
         ctx->pen_x = ebox->x + ebox->w + 8;
         return;
     }
@@ -318,7 +366,10 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         ebox->y = ctx->pen_y;
         ebox->w = 100 + 2 * style->padding_px + 4;
         ebox->h = bh + 2 * style->padding_px + 4;
-        ebox->color = style->color;
+        ebox->has_bounds = 1;
+        ebox->color = s_color;
+        if (ebox->h > ctx->line_h)
+            ctx->line_h = ebox->h;
         ctx->pen_x = ebox->x + ebox->w + 8;
         return;
     }
@@ -334,30 +385,42 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         /* Inline text formatting: recurse into children on the same line. */
         int is_block = style->block;
         if (is_block)
-            block_break(ctx, style->top_margin_px);
+            block_break(ctx, s_top);
         for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
             layout_node(ctx, c, ebox);
         if (is_block)
-            block_break(ctx, style->bottom_margin_px);
+            block_break(ctx, s_bottom);
         return;
     }
     if (!strcmp(node->tag_name, "form") || !strcmp(node->tag_name, "fieldset")) {
         /* Block container: recurse into children. */
         int is_block = style->block;
+        int start_y = ctx->pen_y;
         if (is_block)
-            block_break(ctx, style->top_margin_px);
+            block_break(ctx, s_top);
+        start_y = ctx->pen_y;
         for (struct axw_dom_node *c = node->first_child; c; c = c->next_sibling)
             layout_node(ctx, c, ebox);
-        if (is_block)
-            block_break(ctx, style->bottom_margin_px);
+        if (is_block) {
+            ebox->x = 0;
+            ebox->y = start_y;
+            ebox->w = ctx->width;
+            ebox->h = ctx->pen_y - start_y;
+            if (ebox->h < 0)
+                ebox->h = 0;
+            ebox->has_bounds = 1;
+            block_break(ctx, s_bottom);
+        }
         return;
     }
 
     int is_block = style->block;
     int heading = style->heading_level;
+    int start_y = ctx->pen_y;
 
     if (is_block) {
-        block_break(ctx, style->top_margin_px);
+        block_break(ctx, s_top);
+        start_y = ctx->pen_y;
     }
 
     /* layout children */
@@ -365,13 +428,18 @@ static void layout_node(struct layout_ctx *ctx, struct axw_dom_node *node,
         layout_node(ctx, c, ebox);
 
     if (is_block) {
-        /* size the block box to its content */
-        /* (height tracked via pen_y movement; approximate) */
-        block_break(ctx, style->bottom_margin_px);
+        ebox->x = 0;
+        ebox->y = start_y;
+        ebox->w = ctx->width;
+        ebox->h = ctx->pen_y - start_y;
+        if (ebox->h < 0)
+            ebox->h = 0;
+        ebox->has_bounds = 1;
+        block_break(ctx, s_bottom);
     }
 
     if (heading) {
-        ebox->color = style->color;
+        ebox->color = s_color;
     }
 }
 
@@ -392,7 +460,9 @@ struct axw_layout *ax_layout_build(struct axw_dom_document *doc,
     ctx.layout = layout;
     ctx.font = font;
     ctx.width = width - 2 * AXWEB_LAYOUT_PAD_X;
-    ctx.pen_x = AXWEB_LAYOUT_PAD_X;
+    if (ctx.width < 1)
+        ctx.width = 1;
+    ctx.pen_x = 0;
     ctx.pen_y = 0;
 
     for (struct axw_dom_node *c = doc->root->first_child; c; c = c->next_sibling)
@@ -404,26 +474,25 @@ struct axw_layout *ax_layout_build(struct axw_dom_document *doc,
     return layout;
 }
 
+static void box_free(struct axw_box *box)
+{
+    if (!box)
+        return;
+    struct axw_box *c = box->first_child;
+    while (c) {
+        struct axw_box *next = c->next_sibling;
+        box_free(c);
+        c = next;
+    }
+    free(box->text);
+    free(box);
+}
+
 void ax_layout_free(struct axw_layout *layout)
 {
     if (!layout)
         return;
-    /* free boxes tree */
-    struct axw_box *n = layout->root->first_child;
-    while (n) {
-        struct axw_box *next = n->next_sibling;
-        struct axw_box *child = n->first_child;
-        while (child) {
-            struct axw_box *cnext = child->next_sibling;
-            free(child->text);
-            free(child);
-            child = cnext;
-        }
-        free(n->text);
-        free(n);
-        n = next;
-    }
-    free(layout->root->text);
-    free(layout->root);
+    if (layout->root)
+        box_free(layout->root);
     free(layout);
 }

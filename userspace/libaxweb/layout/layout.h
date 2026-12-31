@@ -3,6 +3,7 @@
 
 #include "dom/dom.h"
 #include "text/text.h"
+#include "css/css.h"
 
 #include <stdint.h>
 
@@ -21,7 +22,7 @@ struct axw_box {
     int x, y;           /* position within the layout's content area */
     int w, h;           /* size */
     struct axw_dom_node *node;       /* owning DOM node */
-    const struct axw_style *style;
+    struct axw_style style;          /* computed style (owned copy) */
     char *text;           /* laid-out line of text (leaf inline boxes) */
     uint32_t color;       /* resolved text colour */
     int is_link;          /* underline under this box */
@@ -31,6 +32,8 @@ struct axw_box {
     int is_textarea;      /* textarea element box */
     int is_input;         /* input element box */
     int is_select;        /* select element box */
+    int has_bounds;       /* 1 once x/y/w/h were computed */
+    struct axw_box *parent;
     struct axw_box *first_child;
     struct axw_box *next_sibling;
 };

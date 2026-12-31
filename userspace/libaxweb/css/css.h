@@ -35,7 +35,22 @@ struct axw_style {
     int border;                  /* 1 = draw a border around the box */
     int padding_px;              /* inside padding */
     int text_align_center;       /* 1 = centre text horizontally */
+    uint32_t set_mask;           /* properties explicitly set in a declaration */
 };
+
+/* Bit flags for axw_style.set_mask. */
+#define AXW_SSET_COLOR        (1u << 0)
+#define AXW_SSET_BACKGROUND   (1u << 1)
+#define AXW_SSET_FONT_SIZE    (1u << 2)
+#define AXW_SSET_BOLD         (1u << 3)
+#define AXW_SSET_DISPLAY      (1u << 4)
+#define AXW_SSET_BLOCK        (1u << 5)
+#define AXW_SSET_HEADING      (1u << 6)
+#define AXW_SSET_MARGIN_TOP   (1u << 7)
+#define AXW_SSET_MARGIN_BOT   (1u << 8)
+#define AXW_SSET_BORDER       (1u << 9)
+#define AXW_SSET_PADDING      (1u << 10)
+#define AXW_SSET_ALIGN        (1u << 11)
 
 /* ---- CSS rule (selector -> style) ------------------------------------- */
 
@@ -70,6 +85,10 @@ int ax_css_parse_declarations(const char *decl, struct axw_style *style);
 void ax_css_add_rule(struct axw_dom_document *doc,
                      enum axw_selector_type type, const char *selector,
                      const struct axw_style *style);
+
+/* Free all rules from the global stylesheet (called when a new document is
+   parsed so styles do not leak between pages). */
+void ax_css_reset_rules(void);
 
 /* Parse a `<style>` element's text content and add its rules to `doc`. */
 void ax_css_parse_style_element(struct axw_dom_document *doc,

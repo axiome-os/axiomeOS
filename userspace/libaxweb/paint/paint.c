@@ -74,11 +74,11 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
     } else if (box->is_button || box->is_textarea || box->is_input ||
                box->is_select) {
         /* Form control: filled rect + border + text */
-        uint32_t bg = box->style->background_color ? box->style->background_color
+        uint32_t bg = box->style.background_color ? box->style.background_color
                                                    : 0x2B3B55u;
         uint32_t bd = 0x5E81ACu;
         aw_surface_fill(paint->surf, x, y, box->w, box->h, bg);
-        if (box->style->border)
+        if (box->style.border)
             paint_border(paint, x, y, box->w, box->h, bd);
 
         if (box->node) {
@@ -89,10 +89,10 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
                 int tw = axw_font_text_width(paint->font, txt);
                 int th = axw_font_line_height(paint->font);
                 int tx, ty;
-                if (box->style->text_align_center) {
+                if (box->style.text_align_center) {
                     tx = x + (box->w - tw) / 2;
                 } else {
-                    tx = x + box->style->padding_px;
+                    tx = x + box->style.padding_px;
                 }
                 ty = y + (box->h - th) / 2;
                 axw_font_draw_text(paint->font, paint->surf, txt, tx, ty, 0xD8DEE9u);
@@ -112,20 +112,20 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
         }
     } else if (box->text) {
         /* Fill background if set */
-        if (box->style->background_color != 0) {
+        if (box->style.background_color != 0) {
             aw_surface_fill(paint->surf, x, y, box->w, box->h,
-                            box->style->background_color);
+                            box->style.background_color);
         }
-        if (box->style->border)
+        if (box->style.border)
             paint_border(paint, x, y, box->w, box->h, 0x5E81ACu);
 
         uint32_t fg = box->is_link ? 0x88C0D0u : box->color;
         int tx = x;
-        if (box->style->text_align_center && box->w > 0) {
+        if (box->style.text_align_center && box->w > 0) {
             int tw = axw_font_text_width(paint->font, box->text);
             tx = x + (box->w - tw) / 2;
-        } else if (box->style->padding_px > 0) {
-            tx = x + box->style->padding_px;
+        } else if (box->style.padding_px > 0) {
+            tx = x + box->style.padding_px;
         }
         axw_font_draw_text(paint->font, paint->surf, box->text, tx, y, fg);
         if (box->is_link) {
@@ -134,6 +134,13 @@ static void paint_box(struct axw_paint *paint, struct axw_box *box, int ox,
                             axw_font_text_width(paint->font, box->text), 1,
                             0x5E81ACu);
         }
+    } else if (box->has_bounds) {
+        /* Background / border for element boxes without their own text. */
+        if (box->style.background_color != 0)
+            aw_surface_fill(paint->surf, x, y, box->w, box->h,
+                            box->style.background_color);
+        if (box->style.border)
+            paint_border(paint, x, y, box->w, box->h, 0x5E81ACu);
     }
 
     for (struct axw_box *c = box->first_child; c; c = c->next_sibling)

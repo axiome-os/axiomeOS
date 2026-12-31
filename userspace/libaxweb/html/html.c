@@ -26,7 +26,7 @@ static int entity_decode(const char *s, char *out, size_t outcap)
         "lsquo;", "\xE2\x80\x98", "ldquo;", "\xE2\x80\x9C", "rdquo;", "\xE2\x80\x9D",
         0,
     };
-    if (!s || s[0] != '&')
+    if (!s || s[0] != '&' || outcap == 0)
         return 1;
     for (int i = 0; names[i]; i += 2) {
         size_t nlen = strlen(names[i]);
@@ -36,7 +36,7 @@ static int entity_decode(const char *s, char *out, size_t outcap)
                 vlen = outcap - 1;
             memcpy(out, names[i + 1], vlen);
             out[vlen] = 0;
-            return (int)(1 + nlen + 1); /* & + name + ; */
+            return (int)(1 + nlen); /* '&' + name (name includes ';') */
         }
     }
     if (s[1] == '#') {
@@ -52,14 +52,24 @@ static int entity_decode(const char *s, char *out, size_t outcap)
             else if (cp < 0x10000) n = 3;
             else n = 4;
             if ((size_t)n >= outcap)
-                n = outcap - 1;
+                n = (int)outcap - 1;
+            if (n == 1) {
+                seq[0] = (char)cp;
+            } else if (n == 2) {
+                seq[0] = (char)(0xC0 | (cp >> 6));
+                seq[1] = (char)(0x80 | (cp & 0x3F));
+            } else if (n == 3) {
+                seq[0] = (char)(0xE0 | (cp >> 12));
+                seq[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                seq[2] = (char)(0x80 | (cp & 0x3F));
+            } else if (n == 4) {
+                seq[0] = (char)(0xF0 | (cp >> 18));
+                seq[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+                seq[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                seq[3] = (char)(0x80 | (cp & 0x3F));
+            }
             seq[n] = 0;
-            for (int i = n - 1; i > 0; i--, cp >>= 6)
-                seq[i] = (char)(0x80 | (cp & 63));
-            cp = strtol(s + 2 + hex, &end, hex ? 16 : 10);
-            seq[0] = n == 1 ? (char)cp
-                            : (char)(0xF0 >> n | cp >> (6 * (n - 1)));
-            memcpy(out, seq, n);
+            memcpy(out, seq, (size_t)n + 1);
             return (int)(end - s + 1);
         }
     }
@@ -178,6 +188,47 @@ static const char *skip_to_tag_end(const char *p, const char *end)
     return NULL;
 }
 
+/* Block-level tags that implicitly close an open <p>. */
+static int is_blockish_tag(const char *tag)
+{
+    static const char *const tags[] = {
+        "address", "article", "aside", "blockquote", "div", "dl", "fieldset",
+        "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
+        "main", "nav", "ol", "p", "pre", "section", "table", "ul", NULL
+    };
+    for (int i = 0; tags[i]; i++)
+        if (!strcmp(tags[i], tag))
+            return 1;
+    return 0;
+}
+
+/* Auto-close elements with optional end tags (p, li, option, td/th, tr). */
+static void implicit_close(struct axw_dom_node **current,
+                           struct axw_dom_node **stack, int *sp,
+                           const char *tag)
+{
+    for (int guard = 0; guard < 8 && *sp > 1; guard++) {
+        struct axw_dom_node *cur = *current;
+        if (!cur || cur->type != AXW_DOM_ELEMENT || !cur->tag_name)
+            break;
+        int close = 0;
+        if (!strcmp(cur->tag_name, "p") && is_blockish_tag(tag))
+            close = 1;
+        else if (!strcmp(cur->tag_name, "li") && !strcmp(tag, "li"))
+            close = 1;
+        else if (!strcmp(cur->tag_name, "option") && !strcmp(tag, "option"))
+            close = 1;
+        else if ((!strcmp(cur->tag_name, "td") || !strcmp(cur->tag_name, "th")) &&
+                 (!strcmp(tag, "td") || !strcmp(tag, "th") || !strcmp(tag, "tr")))
+            close = 1;
+        else if (!strcmp(cur->tag_name, "tr") && !strcmp(tag, "tr"))
+            close = 1;
+        if (!close)
+            break;
+        *current = stack[--(*sp)];
+    }
+}
+
 struct axw_dom_document *ax_html_parse(const char *html)
 {
     if (!html)
@@ -227,6 +278,7 @@ struct axw_dom_document *ax_html_parse(const char *html)
 
             if (!closing) {
                 /* opening tag */
+                implicit_close(&current, stack, &sp, tag);
                 int raw = is_raw_element(tag);
                 struct axw_dom_node *elem = axw_dom_node_create(AXW_DOM_ELEMENT, tag);
                 if (!elem) break;
@@ -324,7 +376,7 @@ struct axw_dom_document *ax_html_parse(const char *html)
                 if (raw) {
                     if (!strcmp(tag, "script")) {
                         /* Capture script content (inline or external src) for execution */
-                        char close_tag[16];
+                        char close_tag[80];
                         snprintf(close_tag, sizeof(close_tag), "</%s>", tag);
                         const char *ctag = strstr(tagend, close_tag);
                         if (ctag)
@@ -350,7 +402,7 @@ struct axw_dom_document *ax_html_parse(const char *html)
                     }
                     if (!strcmp(tag, "style")) {
                         /* Capture <style> text content and parse CSS rules */
-                        char close_tag[16];
+                        char close_tag[80];
                         snprintf(close_tag, sizeof(close_tag), "</%s>", tag);
                         const char *ctag = strstr(tagend, close_tag);
                         if (ctag) {
@@ -368,7 +420,7 @@ struct axw_dom_document *ax_html_parse(const char *html)
                         sp = (sp > 0) ? sp - 1 : sp;
                         continue;
                     }
-                    char close_tag[16];
+                    char close_tag[80];
                     snprintf(close_tag, sizeof(close_tag), "</%s>", tag);
                     const char *ctag = strstr(tagend, close_tag);
                     if (!ctag) break;
@@ -380,12 +432,21 @@ struct axw_dom_document *ax_html_parse(const char *html)
                 p = tagend;
                 continue;
             } else {
-                /* closing tag: pop to matching element.
-                   The current element is the one being closed; its parent
-                   is on top of the stack. */
+                /* closing tag: pop to the matching open element, if any.
+                   `current` is the innermost open element; `stack` holds
+                   its ancestors with stack[sp-1] being current's parent. */
                 if (sp > 1 && current->type == AXW_DOM_ELEMENT && current->tag_name &&
                     !strcmp(current->tag_name, tag)) {
                     current = stack[--sp];
+                } else {
+                    for (int i = sp - 1; i >= 1; i--) {
+                        if (stack[i]->type == AXW_DOM_ELEMENT &&
+                            stack[i]->tag_name && !strcmp(stack[i]->tag_name, tag)) {
+                            current = stack[i];
+                            sp = i;
+                            break;
+                        }
+                    }
                 }
                 p = tagend;
                 continue;

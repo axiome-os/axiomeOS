@@ -211,6 +211,20 @@ const struct axw_style ax_css_body_style = {
 
 /* Global rule list (single document assumption for now). */
 static struct axw_css_rule *g_css_rules = NULL;
+static struct axw_css_rule *g_css_rules_tail = NULL;
+
+void ax_css_reset_rules(void)
+{
+    struct axw_css_rule *r = g_css_rules;
+    while (r) {
+        struct axw_css_rule *next = r->next;
+        free(r->selector);
+        free(r);
+        r = next;
+    }
+    g_css_rules = NULL;
+    g_css_rules_tail = NULL;
+}
 
 void ax_css_add_rule(struct axw_dom_document *doc,
                      enum axw_selector_type type, const char *selector,
@@ -224,9 +238,18 @@ void ax_css_add_rule(struct axw_dom_document *doc,
         return;
     r->type = type;
     r->selector = strdup(selector);
+    if (!r->selector) {
+        free(r);
+        return;
+    }
     r->style = *style;
-    r->next = g_css_rules;
-    g_css_rules = r;
+    r->next = NULL;
+    /* Append so later rules are merged later and win the cascade. */
+    if (g_css_rules_tail)
+        g_css_rules_tail->next = r;
+    else
+        g_css_rules = r;
+    g_css_rules_tail = r;
 }
 
 /* ------------------------------------------------------------------ */
@@ -235,8 +258,11 @@ void ax_css_add_rule(struct axw_dom_document *doc,
 
 static int sel_matches_tag(struct axw_dom_node *node, const char *selector)
 {
-    return node->type == AXW_DOM_ELEMENT && node->tag_name &&
-           !strcmp(node->tag_name, selector);
+    if (!node || node->type != AXW_DOM_ELEMENT || !node->tag_name)
+        return 0;
+    if (selector[0] == '*' && selector[1] == 0)
+        return 1;
+    return !strcmp(node->tag_name, selector);
 }
 
 static int sel_matches_class(struct axw_dom_node *node, const char *selector)
@@ -266,12 +292,29 @@ static int sel_matches_id(struct axw_dom_node *node, const char *selector)
     return !strcmp(node->id, selector + 1);
 }
 
-/* Merge `override` into `base` (override wins for non-zero/non-default
-   values). */
+/* Merge `override` into `base`. Styles produced by declaration parsing carry
+   a set_mask (so explicit zero/false values override); built-in static styles
+   have a zero mask and fall back to the non-zero heuristic. */
 static void style_merge(struct axw_style *base, const struct axw_style *override)
 {
     if (!base || !override)
         return;
+    if (override->set_mask) {
+        uint32_t m = override->set_mask;
+        if (m & AXW_SSET_COLOR) base->color = override->color;
+        if (m & AXW_SSET_BACKGROUND) base->background_color = override->background_color;
+        if (m & AXW_SSET_FONT_SIZE) base->font_size_px = override->font_size_px;
+        if (m & AXW_SSET_BOLD) base->font_weight_bold = override->font_weight_bold;
+        if (m & AXW_SSET_DISPLAY) base->display = override->display;
+        if (m & AXW_SSET_BLOCK) base->block = override->block;
+        if (m & AXW_SSET_HEADING) base->heading_level = override->heading_level;
+        if (m & AXW_SSET_MARGIN_TOP) base->top_margin_px = override->top_margin_px;
+        if (m & AXW_SSET_MARGIN_BOT) base->bottom_margin_px = override->bottom_margin_px;
+        if (m & AXW_SSET_BORDER) base->border = override->border;
+        if (m & AXW_SSET_PADDING) base->padding_px = override->padding_px;
+        if (m & AXW_SSET_ALIGN) base->text_align_center = override->text_align_center;
+        return;
+    }
     if (override->color != 0) base->color = override->color;
     if (override->background_color != 0) base->background_color = override->background_color;
     if (override->font_size_px != 0) base->font_size_px = override->font_size_px;
@@ -463,53 +506,88 @@ int ax_css_parse_declarations(const char *decl, struct axw_style *style)
             p++;
 
         if (!strcmp(name, "color")) {
-            if (parse_hex_color(value, &style->color) != 0 &&
-                !strcmp(value, "red"))
+            if (parse_hex_color(value, &style->color) == 0) {
+                style->set_mask |= AXW_SSET_COLOR;
+            } else if (!strcmp(value, "red")) {
                 style->color = 0xFF0000u;
-            else if (!strcmp(value, "white"))
+                style->set_mask |= AXW_SSET_COLOR;
+            } else if (!strcmp(value, "white")) {
                 style->color = 0xFFFFFFu;
-            else if (!strcmp(value, "black"))
+                style->set_mask |= AXW_SSET_COLOR;
+            } else if (!strcmp(value, "black")) {
                 style->color = 0x000000u;
+                style->set_mask |= AXW_SSET_COLOR;
+            }
         } else if (!strcmp(name, "background-color")) {
-            parse_hex_color(value, &style->background_color);
+            if (parse_hex_color(value, &style->background_color) == 0)
+                style->set_mask |= AXW_SSET_BACKGROUND;
         } else if (!strcmp(name, "font-size")) {
             /* strip 'px' */
             char *end;
             long sz = strtol(value, &end, 10);
-            if (sz > 0)
+            if (sz > 0) {
                 style->font_size_px = (int)sz;
+                style->set_mask |= AXW_SSET_FONT_SIZE;
+            }
         } else if (!strcmp(name, "font-weight")) {
-            if (!strcmp(value, "bold"))
+            if (!strcmp(value, "bold")) {
                 style->font_weight_bold = 1;
+                style->set_mask |= AXW_SSET_BOLD;
+            } else if (!strcmp(value, "normal")) {
+                style->font_weight_bold = 0;
+                style->set_mask |= AXW_SSET_BOLD;
+            }
         } else if (!strcmp(name, "display")) {
-            if (!strcmp(value, "block"))
+            if (!strcmp(value, "block")) {
                 style->display = AXW_DISPLAY_BLOCK;
-            else if (!strcmp(value, "inline"))
+                style->set_mask |= AXW_SSET_DISPLAY;
+            } else if (!strcmp(value, "inline")) {
                 style->display = AXW_DISPLAY_INLINE;
-            else if (!strcmp(value, "inline-block"))
+                style->set_mask |= AXW_SSET_DISPLAY;
+            } else if (!strcmp(value, "inline-block")) {
                 style->display = AXW_DISPLAY_INLINE_BLOCK;
-            else if (!strcmp(value, "none"))
+                style->set_mask |= AXW_SSET_DISPLAY;
+            } else if (!strcmp(value, "none")) {
                 style->display = AXW_DISPLAY_NONE;
+                style->set_mask |= AXW_SSET_DISPLAY;
+            }
         } else if (!strcmp(name, "text-align")) {
-            if (!strcmp(value, "center"))
+            if (!strcmp(value, "center")) {
                 style->text_align_center = 1;
+                style->set_mask |= AXW_SSET_ALIGN;
+            } else if (!strcmp(value, "left")) {
+                style->text_align_center = 0;
+                style->set_mask |= AXW_SSET_ALIGN;
+            }
         } else if (!strcmp(name, "border")) {
-            style->border = 1;
+            if (!strcmp(value, "0") || !strcmp(value, "none")) {
+                style->border = 0;
+                style->set_mask |= AXW_SSET_BORDER;
+            } else {
+                style->border = 1;
+                style->set_mask |= AXW_SSET_BORDER;
+            }
         } else if (!strcmp(name, "padding")) {
             char *end;
             long pad = strtol(value, &end, 10);
-            if (pad >= 0)
+            if (pad >= 0) {
                 style->padding_px = (int)pad;
+                style->set_mask |= AXW_SSET_PADDING;
+            }
         } else if (!strcmp(name, "margin-top")) {
             char *end;
             long m = strtol(value, &end, 10);
-            if (m >= 0)
+            if (m >= 0) {
                 style->top_margin_px = (int)m;
+                style->set_mask |= AXW_SSET_MARGIN_TOP;
+            }
         } else if (!strcmp(name, "margin-bottom")) {
             char *end;
             long m = strtol(value, &end, 10);
-            if (m >= 0)
+            if (m >= 0) {
                 style->bottom_margin_px = (int)m;
+                style->set_mask |= AXW_SSET_MARGIN_BOT;
+            }
         }
     }
     return 0;

@@ -3,9 +3,17 @@
  */
 
 #include "dom/dom.h"
+#include "css/css.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+static uint64_t g_dom_mutations = 0;
+
+uint64_t axw_dom_mutation_count(void)
+{
+    return g_dom_mutations;
+}
 
 /* ------------------------------------------------------------------ */
 /* node helpers                                                       */
@@ -15,6 +23,20 @@ static void node_release(struct axw_dom_node *node)
 {
     if (!node)
         return;
+
+    /* Release the whole subtree first. */
+    struct axw_dom_node *child = node->first_child;
+    while (child) {
+        struct axw_dom_node *next = child->next_sibling;
+        child->parent = NULL;
+        child->prev_sibling = NULL;
+        child->next_sibling = NULL;
+        node_release(child);
+        child = next;
+    }
+    node->first_child = NULL;
+    node->last_child = NULL;
+
     free(node->tag_name);
     free(node->text);
     free(node->id);
@@ -35,6 +57,20 @@ static void node_release(struct axw_dom_node *node)
     free(node->script_src);
 
     free(node);
+}
+
+/* Case-insensitive ASCII string compare for HTML attribute names. */
+static int ci_equal(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb)
+            return 0;
+        a++; b++;
+    }
+    return *a == *b;
 }
 
 static struct axw_dom_attr *attr_create(const char *name, const char *value)
@@ -110,6 +146,11 @@ void axw_dom_append_child(struct axw_dom_node *parent,
 {
     if (!parent || !child)
         return;
+    /* Reject cycles (appending an ancestor into its own subtree). */
+    for (struct axw_dom_node *n = parent; n; n = n->parent)
+        if (n == child)
+            return;
+    g_dom_mutations++;
     /* detach child from any previous parent */
     if (child->parent)
         axw_dom_remove_child(child->parent, child);
@@ -130,6 +171,10 @@ void axw_dom_insert_before(struct axw_dom_node *parent,
 {
     if (!parent || !child)
         return;
+    for (struct axw_dom_node *n = parent; n; n = n->parent)
+        if (n == child)
+            return;
+    g_dom_mutations++;
     if (child->parent)
         axw_dom_remove_child(child->parent, child);
 
@@ -154,6 +199,7 @@ void axw_dom_remove_child(struct axw_dom_node *parent,
 {
     if (!parent || !child || child->parent != parent)
         return;
+    g_dom_mutations++;
 
     if (child->prev_sibling)
         child->prev_sibling->next_sibling = child->next_sibling;
@@ -180,20 +226,27 @@ void axw_dom_set_attribute(struct axw_dom_node *node,
     if (!node || !name)
         return;
 
+    int is_id = ci_equal(name, "id");
+    int is_class = ci_equal(name, "class");
+    int is_style = ci_equal(name, "style");
+    g_dom_mutations++;
+
     /* Find existing attribute */
     struct axw_dom_attr *a = node->attributes;
     struct axw_dom_attr *prev = NULL;
     while (a) {
-        if (!strcmp(a->name, name)) {
+        if (ci_equal(a->name, name)) {
             free(a->value);
             a->value = strdup(value ? value : "");
-            /* Update cached id/class */
-            if (!strcmp(name, "id")) {
+            /* Update cached id/class/style */
+            if (is_id) {
                 free(node->id);
                 node->id = strdup(value ? value : "");
-            } else if (!strcmp(name, "class")) {
+            } else if (is_class) {
                 free(node->class_name);
                 node->class_name = strdup(value ? value : "");
+            } else if (is_style) {
+                ax_css_apply_inline_style(node, value);
             }
             return;
         }
@@ -201,8 +254,14 @@ void axw_dom_set_attribute(struct axw_dom_node *node,
         a = a->next;
     }
 
-    /* Create new attribute */
-    struct axw_dom_attr *na = attr_create(name, value);
+    /* Create new attribute (stored lowercase). */
+    char *lname = strdup(name);
+    if (!lname)
+        return;
+    for (char *p = lname; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p += 32;
+    struct axw_dom_attr *na = attr_create(lname, value);
+    free(lname);
     if (!na)
         return;
     if (prev)
@@ -210,10 +269,14 @@ void axw_dom_set_attribute(struct axw_dom_node *node,
     else
         node->attributes = na;
 
-    if (!strcmp(name, "id")) {
+    if (is_id) {
+        free(node->id);
         node->id = strdup(na->value);
-    } else if (!strcmp(name, "class")) {
+    } else if (is_class) {
+        free(node->class_name);
         node->class_name = strdup(na->value);
+    } else if (is_style) {
+        ax_css_apply_inline_style(node, na->value);
     }
 }
 
@@ -223,7 +286,7 @@ const char *axw_dom_get_attribute(struct axw_dom_node *node,
     if (!node || !name)
         return NULL;
     for (struct axw_dom_attr *a = node->attributes; a; a = a->next) {
-        if (!strcmp(a->name, name))
+        if (ci_equal(a->name, name))
             return a->value;
     }
     return NULL;
@@ -235,21 +298,28 @@ void axw_dom_remove_attribute(struct axw_dom_node *node,
     if (!node || !name)
         return;
 
+    int is_id = ci_equal(name, "id");
+    int is_class = ci_equal(name, "class");
+    int is_style = ci_equal(name, "style");
+    g_dom_mutations++;
     struct axw_dom_attr *a = node->attributes;
     struct axw_dom_attr *prev = NULL;
     while (a) {
-        if (!strcmp(a->name, name)) {
+        if (ci_equal(a->name, name)) {
             if (prev)
                 prev->next = a->next;
             else
                 node->attributes = a->next;
 
-            if (!strcmp(name, "id")) {
+            if (is_id) {
                 free(node->id);
                 node->id = NULL;
-            } else if (!strcmp(name, "class")) {
+            } else if (is_class) {
                 free(node->class_name);
                 node->class_name = NULL;
+            } else if (is_style) {
+                free(node->inline_style);
+                node->inline_style = NULL;
             }
 
             free(a->name);
@@ -285,7 +355,26 @@ struct axw_dom_node *axw_dom_get_element_by_id(struct axw_dom_node *root,
 
 static int tag_matches(const char *tag, const char *pattern)
 {
-    return tag && pattern && !strcmp(tag, pattern);
+    return tag && pattern && ci_equal(tag, pattern);
+}
+
+static int class_contains(const char *class_name, const char *want)
+{
+    if (!class_name || !want)
+        return 0;
+    size_t want_len = strlen(want);
+    const char *p = class_name;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+            p++;
+        const char *start = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+            p++;
+        if ((size_t)(p - start) == want_len &&
+            strncmp(start, want, want_len) == 0)
+            return 1;
+    }
+    return 0;
 }
 
 int axw_dom_get_elements_by_tag_name(struct axw_dom_node *root,
@@ -317,7 +406,7 @@ int axw_dom_get_elements_by_class_name(struct axw_dom_node *root,
     int count = 0;
 
     if (root->type == AXW_DOM_ELEMENT && root->class_name &&
-        !strcmp(root->class_name, class_name)) {
+        class_contains(root->class_name, class_name)) {
         if (count < max) out[count++] = root;
     }
 
@@ -371,13 +460,11 @@ size_t axw_dom_get_text_content(struct axw_dom_node *node,
     return written;
 }
 
-void axw_dom_set_text_content(struct axw_dom_node *node,
-                              const char *text)
+void axw_dom_clear_children(struct axw_dom_node *node)
 {
-    if (!node || !text)
+    if (!node)
         return;
-
-    /* Remove all existing children */
+    g_dom_mutations++;
     struct axw_dom_node *c = node->first_child;
     while (c) {
         struct axw_dom_node *next = c->next_sibling;
@@ -389,6 +476,16 @@ void axw_dom_set_text_content(struct axw_dom_node *node,
     }
     node->first_child = NULL;
     node->last_child = NULL;
+}
+
+void axw_dom_set_text_content(struct axw_dom_node *node,
+                              const char *text)
+{
+    if (!node || !text)
+        return;
+
+    /* Remove all existing children */
+    axw_dom_clear_children(node);
 
     /* Add one text node */
     struct axw_dom_node *tn = axw_dom_node_create(AXW_DOM_TEXT, NULL);

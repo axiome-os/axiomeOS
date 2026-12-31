@@ -2,6 +2,7 @@
 #define AXWEB_DOM_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /*
  * dom.h — Document Object Model for libaxweb.
@@ -123,8 +124,15 @@ int axw_dom_get_elements_by_class_name(struct axw_dom_node *root,
 size_t axw_dom_get_text_content(struct axw_dom_node *node,
                                 char *out, size_t out_cap);
 
+/* Remove and free all children of a node. */
+void axw_dom_clear_children(struct axw_dom_node *node);
+
 /* Set the text content of a node (replaces all children with one text node). */
 void axw_dom_set_text_content(struct axw_dom_node *node,
                               const char *text);
+
+/* Monotonic counter incremented by every DOM mutation. Used by the browser
+   to detect that a tab's layout needs rebuilding. */
+uint64_t axw_dom_mutation_count(void);
 
 #endif /* AXWEB_DOM_H */
