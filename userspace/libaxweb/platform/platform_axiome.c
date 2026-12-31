@@ -15,6 +15,7 @@
 
 #include "libc/syscall.h"
 #include "libc/stdio.h"
+#include "libc/poll.h"
 #include "libc/string.h"
 #include "libc/stdlib.h"
 #include "libc/time.h"
@@ -34,6 +35,7 @@
 /* ------------------------------------------------------------------ */
 
 struct plat {
+    int fd;
     struct axw_display *disp;
     struct axw_registry *reg;
     struct axw_compositor *comp;
@@ -118,6 +120,7 @@ struct aw_window *aw_window_create(const char *title, int w, int h)
     int fd = axw_connect("/devices/axw0");
     if (fd < 0)
         fd = axw_connect("/Devices/axw0");
+    p->fd = fd;
     p->disp = fd < 0 ? NULL : axw_display_create(fd);
     if (!p->disp)
         goto fail;
@@ -355,6 +358,18 @@ int aw_window_dispatch(struct aw_window *win)
     if (!p || !p->disp)
         return -1;
     return axw_dispatch(p->disp);
+}
+
+int aw_window_wait(struct aw_window *win, int timeout_ms)
+{
+    struct plat *p = (struct plat *)win;
+    if (!p || p->fd < 0)
+        return 0;
+    struct pollfd pfd;
+    pfd.fd = p->fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    return poll(&pfd, 1, timeout_ms);
 }
 
 /* axw -> aw_event translation ---------------------------------------- */

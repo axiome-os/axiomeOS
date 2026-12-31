@@ -86,6 +86,12 @@ typedef struct axmui_app axmui_app_t;
 typedef void (*axmui_callback_t)(axmui_view_t *sender, void *userdata);
 typedef void (*axmui_key_callback_t)(axmui_view_t *sender, uint32_t keycode, void *userdata);
 typedef void (*axmui_draw_fn_t)(struct axgui_fb *fb, axmui_view_t *view, void *ud);
+typedef void (*axmui_timer_fn_t)(void *userdata);
+typedef int  (*axmui_close_fn_t)(axmui_window_t *win, void *userdata);
+
+#define AXMUI_MAX_WINDOWS 8
+#define AXMUI_MAX_TIMERS  32
+#define AXMUI_CLIPBOARD_CAP 240
 
 /* ------------------------------------------------------------------ */
 /*  Style                                                              */
@@ -142,6 +148,9 @@ struct axmui_style {
     int visible;    /* 1 visible 0 invisible */
     int min_h; int max_h;   /* -1 = unset */
     int margin_auto_x;      /* centre horizontally */
+    int position_abs;       /* position:absolute/fixed */
+    int left, top;
+    int z_index;
 };
 
 /* ------------------------------------------------------------------ */
@@ -220,6 +229,7 @@ struct axmui_sheet {
 /* ------------------------------------------------------------------ */
 /*  Window / App                                                        */
 struct axmui_window {
+    struct axmui_app *app;
     struct axw_display *disp;
     struct axw_compositor *comp;
     struct axw_shm *shm;
@@ -238,6 +248,15 @@ struct axmui_window {
     int closed; /* compositor asked us to exit (AXW_SURFACE_CLOSE) */
     int want_fullscreen; /* request fullscreen at attach / on change */
     char title[48];
+    /* Close request callback: return 0 to keep the window open (e.g. show
+       a "save changes?" prompt), non-zero to allow the close. */
+    axmui_close_fn_t on_close;
+    void *on_close_data;
+    /* Vertical scroll offset in content pixels. */
+    int scroll_y;
+    int content_height;
+    /* Mirror of the server-owned clipboard for this window. */
+    char clipboard[AXMUI_CLIPBOARD_CAP];
     /* pool: simple bump allocator for nodes (no per-node malloc churn) */
     struct axmui_node pool[AXMUI_MAX_NODES];
     int pool_used;
@@ -265,11 +284,26 @@ struct axmui_window {
     unsigned generation;       /* bumped when set_html replaces the tree */
     uint32_t layout_sig;       /* detects geometry changes between paints */
     int kbd_focus;             /* focus moved by keyboard: show the ring */
+    uint32_t prev_btn;         /* previous mouse button mask for edge detection */
+};
+
+struct axmui_timer {
+    int used;
+    int id;
+    uint64_t due_us;
+    uint64_t interval_us;
+    int repeat;
+    axmui_timer_fn_t cb;
+    void *userdata;
 };
 
 struct axmui_app {
     axmui_window_t *win;
+    axmui_window_t *windows[AXMUI_MAX_WINDOWS];
+    int nwindows;
     int running;
+    struct axmui_timer timers[AXMUI_MAX_TIMERS];
+    int next_timer_id;
 };
 
 /* ================================================================== */
@@ -304,7 +338,37 @@ void axmui_window_set_html(axmui_window_t *win, const char *html, const char *cs
 axmui_view_t *axmui_window_root(axmui_window_t *win);
 void axmui_window_set_fullscreen(axmui_window_t *win, int on);
 void axmui_window_on_key(axmui_window_t *win, axmui_key_callback_t cb, void *ud);
+void axmui_window_on_close(axmui_window_t *win, axmui_close_fn_t cb, void *ud);
 void axmui_window_paint(axmui_window_t *win);
+
+/* Scrolling: content taller than the window scrolls with wheel/clipboard
+   APIs.  scroll_y is clamped to [0, content_height - viewport]. */
+void axmui_window_scroll(axmui_window_t *win, int dy);
+void axmui_window_set_scroll(axmui_window_t *win, int y);
+int  axmui_window_get_scroll(axmui_window_t *win);
+int  axmui_window_content_height(axmui_window_t *win);
+
+/* Popup overlay: a positioned child subtree rendered above the window
+   content.  Returned view can be destroyed with axmui_popup_close(). */
+axmui_view_t *axmui_popup_create(axmui_window_t *win, const char *html,
+                                 const char *css, int x, int y, int w, int h);
+void axmui_popup_close(axmui_view_t *popup);
+
+/* Timers fire from the app event loop; repeat=0 is one-shot.  Returns a
+   timer id for axmui_timer_cancel(), or -1 on failure. */
+int  axmui_timer_create(axmui_window_t *win, unsigned interval_ms, int repeat,
+                        axmui_timer_fn_t cb, void *userdata);
+void axmui_timer_cancel(axmui_window_t *win, int id);
+
+/* Server-owned cross-process clipboard. */
+void axmui_window_set_clipboard(axmui_window_t *win, const char *text);
+const char *axmui_window_get_clipboard(axmui_window_t *win);
+
+/* Resize the window buffer (also called on AXW_SURFACE_CONFIGURE). */
+int axmui_window_resize(axmui_window_t *win, int w, int h);
+
+axmui_window_t *axmui_app_window(axmui_app_t *app, int index);
+int axmui_app_window_count(axmui_app_t *app);
 int axmui_window_attach_axw(axmui_window_t *win,
                              struct axw_display *disp,
                              struct axw_compositor *comp,

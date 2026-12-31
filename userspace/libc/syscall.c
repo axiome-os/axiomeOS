@@ -572,3 +572,9 @@ int isatty(int fd)
 {
     return ioctl(fd, AX_TCGETS, 0) == 0;
 }
+
+int poll(struct pollfd *fds, unsigned long nfds, int timeout_ms)
+{
+    return (int)ax_syscall6(SYS_POLL, (long)fds, (long)nfds,
+                            (long)timeout_ms, 0, 0, 0);
+}

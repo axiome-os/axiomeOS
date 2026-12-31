@@ -12,6 +12,7 @@
 #include "drm/drm_ioctl.h"
 #include "signal.h"
 #include "errno.h"
+#include "poll.h"
 #include "stdio.h"
 #include "string.h"
 #include "stdlib.h"
@@ -173,6 +174,19 @@ struct surface {
     uint32_t buffer_id;
     int dirty;
     int32_t dirty_x, dirty_y, dirty_w, dirty_h;
+    /* Pending frame state: ATTACH/DAMAGE stage a new frame; only COMMIT
+       publishes it to the compositor. */
+    uint32_t pending_buffer_id;
+    int pending_attach;
+    int pending_damage;
+    int32_t pending_dx, pending_dy, pending_dw, pending_dh;
+    /* The compositor sends RELEASE once it has finished reading the
+       committed buffer, allowing the client to reuse it safely. */
+    int release_pending;
+    uint32_t release_buffer_id;
+    /* Close-request grace period (ask the app to quit before forcing it). */
+    int close_pending;
+    long close_deadline_ms;
     int frame_dirty; /* geometry/focus changed: needs full composite */
     char title[48];
     uint32_t z; /* stacking order: higher is on top; bumped on focus */
@@ -202,6 +216,10 @@ static struct buffer g_buffers[MAX_BUFFERS];
 static uint32_t g_next_surface_id = 1;
 static uint32_t g_next_buffer_id = 1;
 static uint32_t g_next_z = 1;
+
+/* Server-owned clipboard (shared across clients). */
+static char g_clipboard[240];
+static int g_clipboard_len = 0;
 
 /* ---- cursor state ---- */
 static int32_t g_cursor_x = 0;
@@ -527,8 +545,19 @@ static void buffer_free(struct buffer *b)
        server's shm reference (shm_destroy is refcounted in the kernel:
        the client's own mapping keeps the frames alive). */
     for (int i = 0; i < MAX_SURFACES; i++)
-        if (g_surfaces[i].used && g_surfaces[i].buffer_id == b->id)
+    {
+        if (!g_surfaces[i].used)
+            continue;
+        if (g_surfaces[i].buffer_id == b->id)
             g_surfaces[i].buffer_id = 0;
+        if (g_surfaces[i].pending_buffer_id == b->id)
+        {
+            g_surfaces[i].pending_buffer_id = 0;
+            g_surfaces[i].pending_attach = 0;
+        }
+        if (g_surfaces[i].release_buffer_id == b->id)
+            g_surfaces[i].release_pending = 0;
+    }
     if (b->shmid > 0)
         shm_destroy(b->shmid);
     b->used = 0;
@@ -692,6 +721,89 @@ static void handle_create_pool(uint32_t sender_id, const uint32_t *args, int nar
         return;
 }
 
+static void surface_send_release(struct surface *s, uint32_t buffer_id)
+{
+    if (!s || !buffer_id)
+        return;
+    uint32_t args[2] = { s->id, buffer_id };
+    axw_send_event(s->id, AXW_SURFACE_RELEASE, args, 2);
+}
+
+/* Clipboard: clients exchange text through the server so copy/paste works
+   across processes without one app reading another's input. */
+static void handle_set_clipboard(uint32_t sender_id, const uint32_t *args,
+                                 int nargs)
+{
+    if (nargs < 2 || args[0] != sender_id)
+        return;
+    uint32_t off = args[1];
+    if (off == 0)
+    {
+        g_clipboard_len = 0;
+        g_clipboard[0] = 0;
+    }
+    if (off >= sizeof(g_clipboard) - 1)
+        return;
+    int nwords = nargs - 2;
+    int o = (int)off;
+    for (int i = 0; i < nwords; i++)
+    {
+        uint32_t w = args[2 + i];
+        for (int k = 0; k < 4; k++)
+        {
+            char c = (char)((w >> (8 * k)) & 0xFFu);
+            if (!c)
+            {
+                g_clipboard[o] = 0;
+                if (o > g_clipboard_len)
+                    g_clipboard_len = o;
+                return;
+            }
+            if (o < (int)sizeof(g_clipboard) - 1)
+            {
+                g_clipboard[o++] = c;
+                g_clipboard[o] = 0;
+            }
+        }
+    }
+    g_clipboard_len = o;
+}
+
+static void handle_get_clipboard(uint32_t sender_id)
+{
+    struct surface *s = surface_find(sender_id);
+    if (!s)
+        return;
+    int total = g_clipboard_len;
+    int max_chunk = (AXW_MAX_ARGS - 3) * 4;
+    int off = 0;
+    do {
+        uint32_t out[AXW_MAX_ARGS];
+        int chunk = total - off;
+        if (chunk > max_chunk)
+            chunk = max_chunk;
+        out[0] = s->id;
+        out[1] = (uint32_t)off;
+        out[2] = (uint32_t)total;
+        int nw = (chunk + 3) / 4;
+        for (int i = 0; i < nw; i++)
+        {
+            uint32_t w = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                int idx = off + i * 4 + k;
+                if (idx < total)
+                    w |= (uint32_t)(uint8_t)g_clipboard[idx] << (8 * k);
+            }
+            out[3 + i] = w;
+        }
+        axw_send_event(s->id, AXW_SURFACE_CLIPBOARD, out, 3 + nw);
+        off += chunk;
+        if (chunk == 0)
+            break;
+    } while (off < total);
+}
+
 /* Apply the spawn title iff this surface's owner is the spawned pid. */
 static void apply_pending_title(struct surface *s)
 {
@@ -747,7 +859,7 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
        have buffer_id 0 here, so the old created-only check never
        auto-focused new windows (typing into a fresh terminal/login did
        nothing until the mouse moved over it). */
-    first_attach = (s->buffer_id == 0);
+    first_attach = (s->buffer_id == 0 && !s->pending_attach);
     /* A retained stale session surface (previous OOBE/login kept on
        screen across the transition) starts sliding out now that its
        replacement attached — no desktop flash, no hard cut. */
@@ -762,7 +874,12 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     if (first_attach && s->fullscreen)
         g_session_attached = 1;
 
-    s->buffer_id = buffer_id;
+    /* Stage the buffer; COMMIT publishes it. */
+    s->pending_buffer_id = buffer_id;
+    s->pending_attach = 1;
+    s->pending_damage = 0;
+    s->pending_dx = s->pending_dy = 0;
+    s->pending_dw = s->pending_dh = 0;
     if (created)
     {
         /* Initial placement only; re-attaches (resize) keep the window
@@ -819,7 +936,8 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
     s->dirty = 0;
     s->dirty_w = 0;
     s->dirty_h = 0;
-    s->content_valid = 0;
+    /* Keep the previous committed frame visible until the new buffer is
+       committed; a fresh surface starts with content_valid = 0. */
     /* A surface just attached: the spawned process is now running. */
     g_spawn_pending = 0;
     g_need_render = 1;
@@ -827,10 +945,11 @@ static void handle_attach(uint32_t sender_id, const uint32_t *args, int nargs)
 
 static void handle_damage(uint32_t sender_id, const uint32_t *args, int nargs)
 {
-    (void)sender_id;
     if (nargs < 3)
         return;
-    uint32_t surface_id = args[0];
+    if (args[0] != sender_id)
+        return;
+    uint32_t surface_id = sender_id;
     uint32_t xy = args[1];
     uint32_t wh = args[2];
     int32_t x = (int32_t)(xy & 0xFFFFu);
@@ -841,46 +960,80 @@ static void handle_damage(uint32_t sender_id, const uint32_t *args, int nargs)
     struct surface *s = surface_find(surface_id);
     if (!s)
         return;
-    /* Union with any not-yet-composited damage from this surface. */
-    if (s->dirty && s->dirty_w > 0 && s->dirty_h > 0)
+    /* Damage is staged until COMMIT, so the compositor never reads a
+       frame the client is still painting. */
+    if (s->pending_damage && s->pending_dw > 0 && s->pending_dh > 0)
     {
-        int32_t x0 = s->dirty_x < x ? s->dirty_x : x;
-        int32_t y0 = s->dirty_y < y ? s->dirty_y : y;
-        int32_t x1 = s->dirty_x + s->dirty_w;
-        int32_t y1 = s->dirty_y + s->dirty_h;
+        int32_t x0 = s->pending_dx < x ? s->pending_dx : x;
+        int32_t y0 = s->pending_dy < y ? s->pending_dy : y;
+        int32_t x1 = s->pending_dx + s->pending_dw;
+        int32_t y1 = s->pending_dy + s->pending_dh;
         if (x + w > x1)
             x1 = x + w;
         if (y + h > y1)
             y1 = y + h;
-        s->dirty_x = x0;
-        s->dirty_y = y0;
-        s->dirty_w = x1 - x0;
-        s->dirty_h = y1 - y0;
+        s->pending_dx = x0;
+        s->pending_dy = y0;
+        s->pending_dw = x1 - x0;
+        s->pending_dh = y1 - y0;
     }
     else
     {
-        s->dirty_x = x;
-        s->dirty_y = y;
-        s->dirty_w = w;
-        s->dirty_h = h;
+        s->pending_dx = x;
+        s->pending_dy = y;
+        s->pending_dw = w;
+        s->pending_dh = h;
     }
-    s->dirty = 1;
-    s->content_valid = 1; /* damage implies the client painted it */
-    g_need_render = 1;
+    s->pending_damage = 1;
+}
+
+static void surface_queue_release(struct surface *s, uint32_t buffer_id)
+{
+    if (!s || buffer_id == 0)
+        return;
+    /* A newer frame supersedes any earlier not-yet-announced release. */
+    s->release_pending = 1;
+    s->release_buffer_id = buffer_id;
 }
 
 static void handle_commit(uint32_t sender_id, const uint32_t *args, int nargs)
 {
-    (void)nargs;
-    if (nargs < 1)
+    if (nargs < 1 || args[0] != sender_id)
         return;
-    uint32_t surface_id = args[0];
-    struct surface *s = surface_find(surface_id);
+    struct surface *s = surface_find(sender_id);
     if (!s)
         return;
+    if (!s->pending_attach && !s->pending_damage)
+        return; /* nothing staged: commit is a no-op */
+    uint32_t old_buffer = s->buffer_id;
+    if (s->pending_attach)
+    {
+        s->buffer_id = s->pending_buffer_id;
+        s->pending_attach = 0;
+        s->pending_buffer_id = 0;
+        if (old_buffer && old_buffer != s->buffer_id)
+            surface_send_release(s, old_buffer);
+    }
+    s->content_valid = 1;
     s->dirty = 1;
-    if (s->dirty_w > 0 && s->dirty_h > 0)
-        s->content_valid = 1;
+    if (s->pending_damage && s->pending_dw > 0 && s->pending_dh > 0)
+    {
+        s->dirty_x = s->pending_dx;
+        s->dirty_y = s->pending_dy;
+        s->dirty_w = s->pending_dw;
+        s->dirty_h = s->pending_dh;
+    }
+    else
+    {
+        s->dirty_x = 0;
+        s->dirty_y = 0;
+        s->dirty_w = (int32_t)s->w;
+        s->dirty_h = (int32_t)s->h;
+    }
+    s->pending_damage = 0;
+    s->pending_dw = 0;
+    s->pending_dh = 0;
+    surface_queue_release(s, s->buffer_id);
     g_need_render = 1;
 }
 
@@ -1265,8 +1418,9 @@ static void composite_surface(struct axgui_fb *dst, struct surface *s)
     int frame_w = (int)(s->w + FRAME_X * 2);
     int frame_h = (int)(FRAME_TOP + s->h + FRAME_BOT);
 
-    /* Clamp to scanout. */
-    if (cx < 0) { frame_w += cx; cx = 0; }
+    /* Clamp to scanout. Drawing primitives clip negative origins; keep
+       the real frame origin so content/dragging off the left edge lines
+       up with hit-testing and pointer coordinates. */
     if (cy < 0) { frame_h += cy; cy = 0; }
     if (cx + frame_w > (int)dst->w) frame_w = dst->w - cx;
     if (cy + frame_h > (int)dst->h) frame_h = dst->h - cy;
@@ -1651,12 +1805,28 @@ static void trans_render(void)
     }
 }
 
+static void flush_surface_releases(void)
+{
+    for (int i = 0; i < MAX_SURFACES; i++)
+    {
+        struct surface *s = &g_surfaces[i];
+        if (!s->used || !s->release_pending)
+            continue;
+        uint32_t bid = s->release_buffer_id;
+        s->release_pending = 0;
+        s->release_buffer_id = 0;
+        if (bid)
+            surface_send_release(s, bid);
+    }
+}
+
 static void render_frame(void)
 {
     int fs_top = fullscreen_top();
     if (g_trans_active)
     {
         trans_render();
+        flush_surface_releases();
         return;
     }
     if (!g_full_render)
@@ -1727,6 +1897,7 @@ static void render_frame(void)
         if (!need_full)
         {
             render_frame_simple();
+            flush_surface_releases();
             return;
         }
     }
@@ -1757,6 +1928,7 @@ static void render_frame(void)
     if (s_scanout_px[1])
         s_scanout_front = 1 - s_scanout_front;
     g_full_render = 0;
+    flush_surface_releases();
 }
 
 /* ---- client spawning ---- */
@@ -2138,6 +2310,31 @@ static void poll_session(void)
     }
 }
 
+/* Force-close windows whose client ignored the close request. */
+static void poll_closing(void)
+{
+    long now_ms = (long)(axgui_now_us() / 1000ULL);
+    for (int i = 0; i < MAX_SURFACES; i++)
+    {
+        struct surface *s = &g_surfaces[i];
+        if (!s->used || !s->close_pending)
+            continue;
+        if (now_ms < s->close_deadline_ms)
+            continue;
+        if (s->pid > 0)
+            kill((int)s->pid, SIGKILL);
+        struct buffer *b = buffer_find(s->buffer_id);
+        struct buffer *pb = s->pending_buffer_id ?
+            buffer_find(s->pending_buffer_id) : 0;
+        surface_free(s);
+        if (b)
+            buffer_free(b);
+        if (pb && pb != b)
+            buffer_free(pb);
+        g_need_render = 1;
+    }
+}
+
 /* ---- click handling ---- */
 
 static int handle_click(int x, int y, long now)
@@ -2189,13 +2386,16 @@ static int handle_click(int x, int y, long now)
                 y >= s->y + 3 && y < s->y + TITLEBAR - 3);
     if (xbtn)
     {
-        /* Ask the client to exit itself (distinct close event, not the
-           destroy request opcode clients send us). If it ignores us,
-           the dead-client reaper reclaims the slot. */
-        uint32_t args[1] = { s->id };
-        axw_send_event(s->id, AXW_SURFACE_CLOSE, args, 1);
-        surface_free(s);
-        g_need_render = 1;
+        /* Ask the client to close; give it a grace period to prompt
+           "save changes?".  A hung app is force-terminated after the
+           timeout instead of lingering invisibly. */
+        if (!s->close_pending)
+        {
+            uint32_t args[1] = { s->id };
+            axw_send_event(s->id, AXW_SURFACE_CLOSE, args, 1);
+            s->close_pending = 1;
+            s->close_deadline_ms = (long)(axgui_now_us() / 1000ULL) + 5000;
+        }
         return 1;
     }
 
@@ -2465,6 +2665,19 @@ int main(int argc, char **argv)
                     case AXW_PANEL_LOGOUT:
                         handle_panel_logout(hdr.sender_id);
                         break;
+                    case AXW_SURFACE_SET_CLIPBOARD:
+                        handle_set_clipboard(hdr.sender_id, args, nargs);
+                        break;
+                    case AXW_SURFACE_GET_CLIPBOARD:
+                        handle_get_clipboard(hdr.sender_id);
+                        break;
+                    case AXW_SURFACE_CLOSE_CANCEL:
+                    {
+                        struct surface *cs = surface_find(hdr.sender_id);
+                        if (cs)
+                            cs->close_pending = 0;
+                        break;
+                    }
                     default:
                         break;
                 }
@@ -2526,14 +2739,8 @@ int main(int argc, char **argv)
                                                g_cursor_y - coy, g_cursor_btn);
                         }
                         g_hover_idx = hit_si;
-                        /* Focus on pointer ENTRY only (once per surface
-                           entered), not per motion packet. Per-packet
-                           surface_focus set g_full_render every move,
-                           forcing a full composite + 4MB flip for each
-                           cursor step (login/OOBE lag). Clicks still
-                           focus via handle_click. */
-                        if (hit && !hit->panel)
-                            surface_focus(hit_si);
+                        /* Hovering must not raise or focus a window: clicks
+                           focus explicitly in handle_click. */
                     }
 
                     /* Surface-local coords (subtract frame offset). */
@@ -2576,6 +2783,13 @@ int main(int argc, char **argv)
                                                    lx, ly, new_btn);
                             }
                         }
+                    }
+
+                    if ((pressed & AXINPUT_BTN_LEFT) != 0)
+                    {
+                        state_changed = 1;
+                        if (handle_click(g_cursor_x, g_cursor_y, now))
+                            state_changed = 1;
                     }
 
                     if (ev[i].code & AXINPUT_BTN_LEFT)
@@ -2734,22 +2948,12 @@ int main(int argc, char **argv)
             }
         }
 
-        /* Handle click edge on button press. */
-        {
-            static uint32_t prev_btn = 0;
-            if ((g_cursor_btn & AXINPUT_BTN_LEFT) && !(prev_btn & AXINPUT_BTN_LEFT))
-            {
-                if (handle_click(g_cursor_x, g_cursor_y, now))
-                    state_changed = 1;
-            }
-            prev_btn = g_cursor_btn;
-        }
-
         /* Reap surfaces/buffers of exited client processes. */
         reap_dead_clients();
         /* Advance OOBE -> login -> user session transitions. */
         poll_session();
         poll_panel();
+        poll_closing();
 
         /* Clock tick. */
         {
@@ -2784,13 +2988,37 @@ int main(int argc, char **argv)
             target_us = axgui_auto_target_us(0, active, avg_us);
             frame_id++;
             if (elapsed_us >= target_us)
+            {
                 sys_yield();
+            }
             else
             {
+                struct pollfd pfds[2];
+                int nf = 0;
                 remain_us = (long)(target_us - elapsed_us);
                 if (!active && remain_us > 50000)
                     remain_us = 50000;
-                axgui_sleep_us(remain_us);
+                int timeout_ms = (int)((remain_us + 999) / 1000);
+                if (timeout_ms < 1)
+                    timeout_ms = 1;
+                if (axw_fd >= 0)
+                {
+                    pfds[nf].fd = axw_fd;
+                    pfds[nf].events = POLLIN;
+                    pfds[nf].revents = 0;
+                    nf++;
+                }
+                if (g_input_fd >= 0)
+                {
+                    pfds[nf].fd = g_input_fd;
+                    pfds[nf].events = POLLIN;
+                    pfds[nf].revents = 0;
+                    nf++;
+                }
+                if (nf)
+                    poll(pfds, (unsigned long)nf, timeout_ms);
+                else
+                    axgui_sleep_us(remain_us);
             }
         }
     }

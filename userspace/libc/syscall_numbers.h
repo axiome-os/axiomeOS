@@ -174,8 +174,9 @@
 #define SYS_NTP_SYNC        115 /* ntp_sync(server, port, timeout_ms, *offset_us) */
 #define SYS_ARP_RESOLVE     116 /* arp_resolve_if(ifname, ip_be32, mac[6]) */
 #define SYS_ICMP_PROBE      117 /* icmp_probe(dst, ttl, timeout_ms, *src_out, *rtt_us) */
+#define SYS_POLL            118 /* poll(fds, nfds, timeout_ms) */
 
-#define __SYS_LAST       118   /* one past the highest number */
+#define __SYS_LAST       119   /* one past the highest number */
 
 /* File descriptor flags (for fcntl F_GETFL / F_SETFL). */
 #define O_NONBLOCK        04000

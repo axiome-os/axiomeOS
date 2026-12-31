@@ -409,6 +409,14 @@ int aw_event_poll(struct aw_event *ev)
     return 1;
 }
 
+int aw_window_wait(struct aw_window *win, int timeout_ms)
+{
+    (void)win;
+    if (timeout_ms > 0)
+        aw_msleep((uint64_t)timeout_ms);
+    return 0;
+}
+
 int aw_window_dispatch(struct aw_window *win)
 {
     struct plat_state *ps = g_plat;

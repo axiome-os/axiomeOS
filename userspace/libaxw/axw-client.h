@@ -106,6 +106,11 @@ int axw_surface_set_panel(struct axw_surface *s);
    screen (panel surface only). */
 int axw_panel_logout(struct axw_surface *s);
 
+/* Cross-process server clipboard. */
+int axw_surface_set_clipboard(struct axw_surface *s, const char *text);
+int axw_surface_get_clipboard(struct axw_surface *s);
+int axw_surface_cancel_close(struct axw_surface *s);
+
 /* Get the surface's wire object ID (for event filtering). */
 uint32_t axw_surface_id(struct axw_surface *s);
 

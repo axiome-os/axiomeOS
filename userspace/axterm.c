@@ -16,6 +16,7 @@
 #include "wm_abi.h"
 #include "axmui/axmui.h"
 #include "errno.h"
+#include "poll.h"
 #include "signal.h"
 #include "stdio.h"
 #include "string.h"
@@ -2001,9 +2002,22 @@ static int run_axw_client(const char *initial_cmd, int uid, int gid)
         else if (had_work)
             sys_yield();
         else
-            /* Nothing arrived: the fds are non-blocking, so a bare yield
-               busy-polls. Nap 2 ms instead (bounded by the 1 ms tick). */
-            axgui_msleep(2);
+        {
+            struct pollfd pfds[2];
+            int nf = 0;
+            pfds[nf].fd = g_axw_fd;
+            pfds[nf].events = POLLIN;
+            pfds[nf].revents = 0;
+            nf++;
+            if (sh.master >= 0)
+            {
+                pfds[nf].fd = sh.master;
+                pfds[nf].events = POLLIN;
+                pfds[nf].revents = 0;
+                nf++;
+            }
+            poll(pfds, (unsigned long)nf, 20);
+        }
     }
 
     /* Cleanup */

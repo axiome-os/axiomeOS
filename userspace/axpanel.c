@@ -11,6 +11,7 @@
 #include "ft_font.h"
 #include "libtoml.h"
 #include "syscall.h"
+#include "poll.h"
 #include "stdio.h"
 #include "string.h"
 #include "stdlib.h"
@@ -655,7 +656,13 @@ int main(int argc, char **argv)
         }
         if (g_need_draw)
             panel_draw();
-        axgui_sleep_us(4000);
+        {
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            poll(&pfd, 1, 250);
+        }
     }
 
     if (g_font)

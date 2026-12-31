@@ -621,7 +621,8 @@ int main(int argc, char **argv)
             present();
             dirty = 0;
         }
-        aw_msleep(5);
+        aw_window_dispatch(win);
+        aw_window_wait(win, 5);
     }
 
     axw_js_engine_destroy(g_js);

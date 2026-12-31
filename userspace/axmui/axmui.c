@@ -8,6 +8,7 @@
  */
 #include "axmui.h"
 #include "ft_font.h"
+#include "poll.h"
 #include <time.h>
 
 #define AXMUI_TRANSPARENT 0xFFFFFFFFu
@@ -362,7 +363,12 @@ static void apply_decl(struct axmui_style *st, const char *prop, const char *val
         st->text_align = ieq(v,"center") ? AXMUI_TEXT_CENTER :
                          (ieq(v,"right")||ieq(v,"end")) ? AXMUI_TEXT_RIGHT : AXMUI_TEXT_LEFT;
     } else if(!strcmp(p,"opacity")){ st->opacity=parse_opacity(v);
-    } else if(!strcmp(p,"visibility")){ st->visible=!ieq(v,"hidden"); }
+    } else if(!strcmp(p,"visibility")){ st->visible=!ieq(v,"hidden");
+    } else if(!strcmp(p,"position")){ st->position_abs=ieq(v,"absolute")||ieq(v,"fixed");
+    } else if(!strcmp(p,"left")){ st->left=px_of(v);
+    } else if(!strcmp(p,"top")){ st->top=px_of(v);
+    } else if(!strcmp(p,"z-index")){ st->z_index=atoi(v);
+    }
 }
 
 /* Walk "prop:val; prop:val". Returns the next declaration or NULL. */
@@ -819,10 +825,10 @@ static const char *tag_end(const char *p){
 }
 
 #define HTML_DEPTH 32
-static void parse_html(axmui_window_t *win, const char *p){
+static void parse_html(axmui_window_t *win, axmui_view_t *root, const char *p){
     axmui_view_t *stack[HTML_DEPTH];
     int sp=1;
-    stack[0]=win->root;
+    stack[0]=root;
     while(*p){
         axmui_view_t *par=stack[sp-1];
         if(!strncmp(p,"<!--",4)){
@@ -902,6 +908,7 @@ static int vpad(const axmui_view_t *n){ return n->style.padding[0]+n->style.padd
 static int mh(const axmui_view_t *n){ return n->style.margin[1]+n->style.margin[3]; }
 static int mv(const axmui_view_t *n){ return n->style.margin[0]+n->style.margin[2]; }
 static int shown(const axmui_view_t *n){ return n->style.display!=AXMUI_DISPLAY_NONE; }
+static int in_flow(const axmui_view_t *n){ return shown(n) && !n->style.position_abs; }
 static int is_row(const axmui_view_t *n){ return n->style.display==AXMUI_DISPLAY_FLEX && n->style.flex_dir==AXMUI_FLEX_ROW; }
 static int clampv(int v, int lo, int hi){
     if(hi>=0 && v>hi) v=hi;
@@ -922,7 +929,7 @@ static int measure_w(const axmui_view_t *n, int narrow){
         int row=is_row(n);
         for(c=n->first_child;c;c=c->next_sibling){
             int cw;
-            if(!shown(c)) continue;
+            if(!in_flow(c)) continue;
             cw=measure_w(c,narrow)+mh(c);
             if(row){ w+=cw; cnt++; }
             else if(cw>w) w=cw;
@@ -955,7 +962,7 @@ static int row_widths(axmui_view_t *n, int cw){
     axmui_view_t *c;
     int cnt=0, used=0, grow=0, slack=0, over;
     for(c=n->first_child;c;c=c->next_sibling){
-        if(!shown(c)) continue;
+        if(!in_flow(c)) continue;
         cnt++;
         if(c->style.flex_grow>0 && c->style.width_auto){ c->w=0; grow+=c->style.flex_grow; }
         else c->w = c->style.width_pct ? clamp_w(c,cw*c->style.width/100) : measure_w(c,0);
@@ -966,7 +973,7 @@ static int row_widths(axmui_view_t *n, int cw){
         int rest=cw-used>0 ? cw-used : 0;
         used=0;
         for(c=n->first_child;c;c=c->next_sibling){
-            if(!shown(c)) continue;
+            if(!in_flow(c)) continue;
             if(c->style.flex_grow>0 && c->style.width_auto){
                 int share=rest*c->style.flex_grow/grow, least=measure_w(c,1);
                 rest-=share; grow-=c->style.flex_grow;
@@ -980,10 +987,10 @@ static int row_widths(axmui_view_t *n, int cw){
     over=used-cw;
     if(over>0){
         for(c=n->first_child;c;c=c->next_sibling)
-            if(shown(c) && c->style.width_auto){ int s=c->w-measure_w(c,1); if(s>0) slack+=s; }
+            if(in_flow(c) && c->style.width_auto){ int s=c->w-measure_w(c,1); if(s>0) slack+=s; }
         if(over>slack) over=slack;
         for(c=n->first_child;c && slack>0;c=c->next_sibling)
-            if(shown(c) && c->style.width_auto){
+            if(in_flow(c) && c->style.width_auto){
                 int s=c->w-measure_w(c,1);
                 if(s>0){ int cut=(over*s+slack-1)/slack; c->w-=cut; over-=cut; slack-=s; if(over<0) over=0; }
             }
@@ -1000,14 +1007,14 @@ static int content_h(axmui_view_t *n, int cw){
         row_widths(n,cw);
         for(c=n->first_child;c;c=c->next_sibling){
             int ch;
-            if(!shown(c)) continue;
+            if(!in_flow(c)) continue;
             ch=height_for(c,c->w)+mv(c);
             if(ch>h) h=ch;
         }
         return h;
     }
     for(c=n->first_child;c;c=c->next_sibling){
-        if(!shown(c)) continue;
+        if(!in_flow(c)) continue;
         h+=height_for(c,child_w(n,c,cw))+mv(c);
         cnt++;
     }
@@ -1059,10 +1066,10 @@ static void place(axmui_view_t *n){
     /* main-axis sizes */
     if(is_row(n)){
         cnt=row_widths(n,cw);
-        for(c=n->first_child;c;c=c->next_sibling) if(shown(c)) used+=c->w+mh(c);
+        for(c=n->first_child;c;c=c->next_sibling) if(in_flow(c)) used+=c->w+mh(c);
     } else {
         for(c=n->first_child;c;c=c->next_sibling){
-            if(!shown(c)) continue;
+            if(!in_flow(c)) continue;
             c->w=child_w(n,c,cw);
             c->h=c->style.height_pct ? clamp_h(c,ch*c->style.height/100) : height_for(c,c->w);
             cnt++;
@@ -1071,49 +1078,60 @@ static void place(axmui_view_t *n){
             used+=mv(c);
         }
     }
-    if(!cnt) return;
-    used+=s->gap*(cnt-1);
+    if(cnt){
+        used+=s->gap*(cnt-1);
+        if(grow){                                       /* column flex-grow */
+            int rest=ch-used>0 ? ch-used : 0;
+            for(c=n->first_child;c;c=c->next_sibling){
+                int share;
+                if(!in_flow(c) || c->style.flex_grow<=0) continue;
+                share=rest*c->style.flex_grow/grow;
+                rest-=share; grow-=c->style.flex_grow;
+                if(share>c->h || !c->style.height_auto) c->h=clamp_h(c,share);
+                used+=c->h;
+            }
+        }
 
-    if(grow){                                       /* column flex-grow */
-        int rest=ch-used>0 ? ch-used : 0;
+        spare=(is_row(n)?cw:ch)-used;
+        if(spare<0) spare=0;
+        cur=is_row(n)?ox:oy;
+        if(flex){
+            if(s->justify==AXMUI_JUSTIFY_CENTER) cur+=spare/2;
+            else if(s->justify==AXMUI_JUSTIFY_END) cur+=spare;
+            else if(s->justify==AXMUI_JUSTIFY_BETWEEN && cnt>1) between=spare/(cnt-1);
+            else if(s->justify==AXMUI_JUSTIFY_AROUND){ between=spare/cnt; cur+=between/2; }
+        }
+
         for(c=n->first_child;c;c=c->next_sibling){
-            int share;
-            if(!shown(c) || c->style.flex_grow<=0) continue;
-            share=rest*c->style.flex_grow/grow;
-            rest-=share; grow-=c->style.flex_grow;
-            if(share>c->h || !c->style.height_auto) c->h=clamp_h(c,share);
-            used+=c->h;
+            if(!in_flow(c)) continue;
+            if(is_row(n)){
+                int h, y=oy+c->style.margin[0];
+                if(c->style.height_pct) h=clamp_h(c,ch*c->style.height/100);
+                else if(c->style.height_auto && s->align==AXMUI_ALIGN_STRETCH) h=clamp_h(c,ch-mv(c));
+                else h=height_for(c,c->w);
+                if(s->align==AXMUI_ALIGN_CENTER) y=oy+(ch-h-mv(c))/2+c->style.margin[0];
+                else if(s->align==AXMUI_ALIGN_END) y=oy+ch-h-c->style.margin[2];
+                place_child(n,c,cur+c->style.margin[3],y,h);
+                cur+=c->w+mh(c)+s->gap+between;
+            } else {
+                int x=ox+c->style.margin[3], y=cur+c->style.margin[0];
+                if(c->style.margin_auto_x || (flex && s->align==AXMUI_ALIGN_CENTER)) x=ox+(cw-c->w)/2;
+                else if(flex && s->align==AXMUI_ALIGN_END) x=ox+cw-c->w-c->style.margin[1];
+                cur+=c->h+mv(c)+s->gap+between;
+                place_child(n,c,x,y,c->h);
+            }
         }
     }
 
-    spare=(is_row(n)?cw:ch)-used;
-    if(spare<0) spare=0;
-    cur=is_row(n)?ox:oy;
-    if(flex){
-        if(s->justify==AXMUI_JUSTIFY_CENTER) cur+=spare/2;
-        else if(s->justify==AXMUI_JUSTIFY_END) cur+=spare;
-        else if(s->justify==AXMUI_JUSTIFY_BETWEEN && cnt>1) between=spare/(cnt-1);
-        else if(s->justify==AXMUI_JUSTIFY_AROUND){ between=spare/cnt; cur+=between/2; }
-    }
-
+    /* positioned/popup children sit above the flow and don't affect it. */
     for(c=n->first_child;c;c=c->next_sibling){
-        if(!shown(c)) continue;
-        if(is_row(n)){
-            int h, y=oy+c->style.margin[0];
-            if(c->style.height_pct) h=clamp_h(c,ch*c->style.height/100);
-            else if(c->style.height_auto && s->align==AXMUI_ALIGN_STRETCH) h=clamp_h(c,ch-mv(c));
-            else h=height_for(c,c->w);
-            if(s->align==AXMUI_ALIGN_CENTER) y=oy+(ch-h-mv(c))/2+c->style.margin[0];
-            else if(s->align==AXMUI_ALIGN_END) y=oy+ch-h-c->style.margin[2];
-            place_child(n,c,cur+c->style.margin[3],y,h);
-            cur+=c->w+mh(c)+s->gap+between;
-        } else {
-            int x=ox+c->style.margin[3], y=cur+c->style.margin[0];
-            if(c->style.margin_auto_x || (flex && s->align==AXMUI_ALIGN_CENTER)) x=ox+(cw-c->w)/2;
-            else if(flex && s->align==AXMUI_ALIGN_END) x=ox+cw-c->w-c->style.margin[1];
-            cur+=c->h+mv(c)+s->gap+between;
-            place_child(n,c,x,y,c->h);
-        }
+        if(!shown(c) || !c->style.position_abs) continue;
+        c->w=child_w(n,c,cw);
+        c->h=c->style.height_pct ? clamp_h(c,ch*c->style.height/100)
+                                 : height_for(c,c->w);
+        int x=ox+(c->style.left?c->style.left:(cw-c->w)/2);
+        int y=oy+c->style.top;
+        place_child(n,c,x,y,c->h);
     }
 }
 
@@ -1451,9 +1469,21 @@ static int cycle_focus(axmui_window_t *win, int dir){
 
 static void queue_node(axmui_window_t *win, axmui_view_t *v);
 
-static void handle_key(axmui_window_t *win, uint32_t kc){
+static void handle_key(axmui_window_t *win, uint32_t kc, uint32_t mods){
     axmui_view_t *f=win->focused;
     int enter=(kc=='\n'||kc=='\r');
+    if((mods & AXINPUT_MOD_CTRL) && (kc=='c' || kc=='C' || kc=='v' || kc=='V')){
+        if(f && is_text_input(f)){
+            if(kc=='c' || kc=='C'){
+                axmui_window_set_clipboard(win,f->value);
+            } else {
+                const char *s=win->clipboard;
+                while(s && *s){ input_insert(f,*s++); }
+                dirty_all(win);
+            }
+        }
+        return;
+    }
     if((kc=='\t'||kc==AXINPUT_KEY_DOWN||kc==AXINPUT_KEY_UP) &&
        cycle_focus(win, kc==AXINPUT_KEY_UP?-1:1))
         return;
@@ -1641,7 +1671,8 @@ static const char *const g_ua_css =
     ".col{ display:flex; flex-direction:column; gap:12px; }"
     ".center{ display:flex; justify-content:center; align-items:center; }"
     ".muted{ color:#64748B; }"
-    ".title{ color:#F1F5F9; font-weight:bold; text-align:center; }";
+    ".title{ color:#F1F5F9; font-weight:bold; text-align:center; }"
+    ".popup{ background:#1E2A3A; border:1px solid #3D5A80; border-radius:10px; padding:12px; display:flex; flex-direction:column; gap:8px; }";
 
 axmui_window_t *axmui_window_create(axmui_app_t *app, const char *title, int w, int h){
     axmui_window_t *win;
@@ -1651,12 +1682,15 @@ axmui_window_t *axmui_window_create(axmui_app_t *app, const char *title, int w, 
     memset(win,0,sizeof(*win));
     if(title) COPY(win->title,title);
     win->req_w=w; win->req_h=h;
+    win->app=app;
     css_parse(&win->sheet,g_ua_css,0);
     win->ua_nrules=win->sheet.nrules;
     win->root=alloc_node(win);
     COPY(win->root->tag,"div");
     COPY(win->root->klass,"window");
-    app->win=win;
+    if(app->nwindows<AXMUI_MAX_WINDOWS)
+        app->windows[app->nwindows++]=win;
+    if(!app->win) app->win=win;
     return win;
 }
 
@@ -1676,13 +1710,95 @@ void axmui_window_set_html(axmui_window_t *win, const char *html, const char *cs
         win->sheet.nrules=win->ua_nrules;
         css_parse(&win->sheet,css,ORIGIN_AUTHOR);
     }
-    parse_html(win,html);
+    parse_html(win,root,html);
     win->needs_layout=1;
     dirty_all(win);
 }
 
 axmui_view_t *axmui_window_root(axmui_window_t *win){ return win? win->root:0; }
+
+axmui_view_t *axmui_popup_create(axmui_window_t *win, const char *html,
+                                 const char *css, int x, int y, int w, int h){
+    axmui_view_t *p;
+    char st[AXMUI_STYLE_CAP];
+    if(!win || !win->root) return 0;
+    p=alloc_node(win);
+    if(!p) return 0;
+    COPY(p->tag,"div");
+    COPY(p->klass,"popup");
+    if(css) css_parse(&win->sheet,css,ORIGIN_AUTHOR);
+    if(html) parse_html(win,p,html);
+    append_child(win->root,p);
+    if(w>0 && h>0)
+        snprintf(st,sizeof(st),"position:absolute;left:%dpx;top:%dpx;width:%dpx;height:%dpx;z-index:100;",x,y,w,h);
+    else
+        snprintf(st,sizeof(st),"position:absolute;left:%dpx;top:%dpx;z-index:100;",x,y);
+    COPY(p->inline_style,st);
+    dirty_all(win);
+    return p;
+}
+void axmui_popup_close(axmui_view_t *popup){ axmui_view_destroy(popup); }
+
+void axmui_window_on_close(axmui_window_t *win, axmui_close_fn_t cb, void *ud){
+    if(win){ win->on_close=cb; win->on_close_data=ud; }
+}
+void axmui_window_set_clipboard(axmui_window_t *win, const char *text){
+    if(!win || !text) return;
+    COPY(win->clipboard,text);
+    if(win->surf) axw_surface_set_clipboard(win->surf,win->clipboard);
+}
+const char *axmui_window_get_clipboard(axmui_window_t *win){
+    if(!win) return "";
+    if(win->surf) axw_surface_get_clipboard(win->surf);
+    return win->clipboard;
+}
+int axmui_timer_create(axmui_window_t *win, unsigned interval_ms, int repeat,
+                       axmui_timer_fn_t cb, void *userdata){
+    axmui_app_t *app;
+    if(!win || !win->app || !cb) return -1;
+    app=win->app;
+    if(interval_ms==0) interval_ms=1;
+    for(int i=0;i<AXMUI_MAX_TIMERS;i++){
+        if(app->timers[i].used) continue;
+        struct axmui_timer *t=&app->timers[i];
+        t->used=1; t->id=++app->next_timer_id;
+        t->interval_us=(uint64_t)interval_ms*1000ULL;
+        t->due_us=axgui_now_us()+t->interval_us;
+        t->repeat=repeat ? 1 : 0;
+        t->cb=cb; t->userdata=userdata;
+        return t->id;
+    }
+    return -1;
+}
+void axmui_timer_cancel(axmui_window_t *win, int id){
+    axmui_app_t *app;
+    if(!win || !win->app) return;
+    app=win->app;
+    for(int i=0;i<AXMUI_MAX_TIMERS;i++)
+        if(app->timers[i].used && app->timers[i].id==id)
+            app->timers[i].used=0;
+}
+axmui_window_t *axmui_app_window(axmui_app_t *app, int index){
+    if(!app || index<0 || index>=app->nwindows) return 0;
+    return app->windows[index];
+}
+int axmui_app_window_count(axmui_app_t *app){ return app ? app->nwindows : 0; }
 void axmui_window_invalidate(axmui_window_t *win){ dirty_all(win); }
+
+void axmui_window_set_scroll(axmui_window_t *win, int y){
+    int max;
+    if(!win) return;
+    max=win->content_height-(int)win->fb.h;
+    if(max<0) max=0;
+    if(y<0) y=0;
+    if(y>max) y=max;
+    if(win->scroll_y!=y){ win->scroll_y=y; dirty_all(win); }
+}
+void axmui_window_scroll(axmui_window_t *win, int dy){
+    if(win) axmui_window_set_scroll(win, win->scroll_y+dy);
+}
+int axmui_window_get_scroll(axmui_window_t *win){ return win ? win->scroll_y : 0; }
+int axmui_window_content_height(axmui_window_t *win){ return win ? win->content_height : 0; }
 /* Fullscreen: decoration-free, scanout-sized (the server's CONFIGURE reply
    reallocates the buffer). Before attach it is applied at attach time. */
 void axmui_window_set_fullscreen(axmui_window_t *win, int on){
@@ -1704,6 +1820,20 @@ void axmui_window_paint(axmui_window_t *win){
     clear_geometry(root);
     root->w=(int)win->fb.w; root->h=(int)win->fb.h;
     place(root);
+    /* Vertical scroll: compute content height, clamp the offset, and
+       translate absolute layout coordinates for painting/hit-testing. */
+    win->content_height=content_h(root, root->w-hpad(root))+vpad(root);
+    {
+        int max=win->content_height-(int)win->fb.h;
+        if(max<0) max=0;
+        if(win->scroll_y<0) win->scroll_y=0;
+        if(win->scroll_y>max) win->scroll_y=max;
+    }
+    if(win->scroll_y){
+        axmui_view_t *sn;
+        for(sn=root->first_child;sn;sn=tree_next(root,sn))
+            if(!sn->style.position_abs) sn->abs_y-=win->scroll_y;
+    }
     sig=layout_signature(win);
     if(sig!=win->layout_sig) win->paint_clip=0;   /* something moved */
     win->layout_sig=sig;
@@ -1854,8 +1984,17 @@ static axmui_view_t *hover_visual(axmui_window_t *win, axmui_view_t *v){
     return top;
 }
 
-static axmui_window_t *g_axw_win = 0;
-static uint32_t g_axw_prev_btn = 0;
+static axmui_app_t *g_axw_app = 0;
+
+static axmui_window_t *window_by_surface(uint32_t sender_id){
+    int i;
+    if(!g_axw_app) return 0;
+    for(i=0;i<g_axw_app->nwindows;i++){
+        axmui_window_t *w=g_axw_app->windows[i];
+        if(w && w->surf && w->surf_id==sender_id) return w;
+    }
+    return 0;
+}
 
 static void repaint_hover(axmui_window_t *win, axmui_view_t *a, axmui_view_t *b){
     if(win->needs_render && !win->paint_clip) return;   /* full repaint queued */
@@ -1863,22 +2002,45 @@ static void repaint_hover(axmui_window_t *win, axmui_view_t *a, axmui_view_t *b)
     queue_node(win,hover_visual(win,b));
 }
 
-static void window_resize(axmui_window_t *win, int w, int h);
+int axmui_window_resize(axmui_window_t *win, int w, int h);
 
 static int axw_axmui_event_handler(struct axw_display *d,
                                    uint32_t sender_id,
                                    uint16_t opcode,
                                    const uint32_t *args, int nargs)
 {
-    axmui_window_t *win=g_axw_win;
     (void)d;
-    /* the server broadcasts input events: ignore other surfaces' */
-    if(!win || !win->surf || sender_id!=win->surf_id) return 0;
+    axmui_window_t *win=window_by_surface(sender_id);
+    if(!win) return 0;
 
     if(opcode==AXW_SURFACE_CLOSE){
+        if(win->on_close && !win->on_close(win,win->on_close_data)){
+            if(win->surf) axw_surface_cancel_close(win->surf);
+            return 0;
+        }
         win->closed=1;
     } else if(opcode==AXW_SURFACE_CONFIGURE){
-        if(nargs>=3) window_resize(win,(int)(args[1]&0xFFFFu),(int)(args[2]&0xFFFFu));
+        if(nargs>=3) axmui_window_resize(win,(int)(args[1]&0xFFFFu),(int)(args[2]&0xFFFFu));
+    } else if(opcode==AXW_SURFACE_CLIPBOARD){
+        if(nargs>=3){
+            int off=(int)args[1], total=(int)args[2];
+            int o=off;
+            if(off==0) win->clipboard[0]=0;
+            for(int i=3;i<nargs && o<(int)sizeof(win->clipboard)-1;i++){
+                uint32_t w=args[i];
+                for(int k=0;k<4 && o<(int)sizeof(win->clipboard)-1;k++)
+                    win->clipboard[o++]=(char)((w>>(8*k))&0xFFu);
+            }
+            if(total>=0 && total<(int)sizeof(win->clipboard))
+                win->clipboard[total]=0;
+            else
+                win->clipboard[o]=0;
+        }
+    } else if(opcode==AXW_POINTER_AXIS){
+        if(nargs>=3){
+            int32_t steps=(int32_t)args[2];
+            if(steps) axmui_window_scroll(win, -steps*3*FONT_HEIGHT);
+        }
     } else if(opcode==AXW_POINTER_LEAVE){
         axmui_view_t *old=win->hovered;
         set_hover(win,0);
@@ -1886,37 +2048,38 @@ static int axw_axmui_event_handler(struct axw_display *d,
         repaint_hover(win,old,0);
     } else if(opcode==AXW_POINTER_MOTION || opcode==AXW_POINTER_BUTTON || opcode==AXW_POINTER_ENTER){
         axmui_view_t *old_hover=win->hovered, *old_active=win->active;
-        uint32_t old_btn=g_axw_prev_btn;
+        uint32_t old_btn=win->prev_btn;
         if(nargs<3) return 0;
-        handle_mouse(win,(int)(args[1]&0xFFFFu),(int)((args[1]>>16)&0xFFFFu),args[2],&g_axw_prev_btn);
+        handle_mouse(win,(int)(args[1]&0xFFFFu),(int)((args[1]>>16)&0xFFFFu),args[2],&win->prev_btn);
         /* pointers below are only compared and re-checked: a click callback
            that changed the tree has already queued a full repaint */
-        if(old_btn!=g_axw_prev_btn || old_hover!=win->hovered){
+        if(old_btn!=win->prev_btn || old_hover!=win->hovered){
             repaint_hover(win,old_hover,win->hovered);
-            if(old_btn!=g_axw_prev_btn) repaint_hover(win,old_active,win->active);
+            if(old_btn!=win->prev_btn) repaint_hover(win,old_active,win->active);
         }
     } else if(opcode==AXW_KEYBOARD_KEY){
         if(nargs<2) return 0;
         /* key releases do nothing */
         if(nargs>=3 && !(args[2]&AXW_KEY_FLAG_PRESS)) return 0;
-        handle_key(win,args[1]);
+        uint32_t mods=nargs>=3 ? AXW_KEY_MODS(args[2]) : 0;
+        handle_key(win,args[1],mods);
     }
     return 0;
 }
 
 /* new content size from the server (CONFIGURE after a resize drag) */
-static void window_resize(axmui_window_t *win, int w, int h){
+int axmui_window_resize(axmui_window_t *win, int w, int h){
     struct axw_buffer *old_buf, *new_buf;
     long old_shmid, new_shmid;
     uint8_t *map;
-    if(!win || !win->surf || w<200 || h<120) return;
-    if((uint32_t)w==win->fb.w && (uint32_t)h==win->fb.h) return;
+    if(!win || !win->surf || w<200 || h<120) return -1;
+    if((uint32_t)w==win->fb.w && (uint32_t)h==win->fb.h) return 0;
     new_shmid=shm_create((size_t)w*(size_t)h*4u);
-    if(new_shmid<=0) return;
+    if(new_shmid<=0) return -1;
     map=(uint8_t*)shm_attach(new_shmid);
-    if(!map){ shm_destroy(new_shmid); return; }
+    if(!map){ shm_destroy(new_shmid); return -1; }
     new_buf=axw_shm_create_pool(win->shm,new_shmid,(uint32_t)w,(uint32_t)h,AXW_FORMAT_XRGB8888);
-    if(!new_buf){ shm_destroy(new_shmid); return; }
+    if(!new_buf){ shm_destroy(new_shmid); return -1; }
     old_buf=win->buf; old_shmid=win->shmid;
     win->buf=new_buf; win->shmid=new_shmid; win->buf_map=map;
     win->fb.w=(uint32_t)w;
@@ -1936,6 +2099,7 @@ static void window_resize(axmui_window_t *win, int w, int h){
     if(old_buf) axw_buffer_destroy(old_buf);
     if(old_shmid>0) shm_destroy(old_shmid);
     win->needs_render=0;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1951,13 +2115,48 @@ axmui_app_t *axmui_app_create(void){
 void axmui_app_quit(axmui_app_t *a){ if(a) a->running=0; }
 void axmui_app_destroy(axmui_app_t *a){
     if(!a) return;
-    if(a->win){ free(a->win->shadow); free(a->win->render_buf); free(a->win); }
+    for(int i=0;i<a->nwindows;i++){
+        axmui_window_t *w=a->windows[i];
+        if(!w) continue;
+        free(w->shadow);
+        free(w->render_buf);
+        free(w);
+    }
     free(a);
 }
 
-/* Connect to /devices/axw0, create the surface and buffer, run the loop. */
+static int app_run_timers(axmui_app_t *app){
+    uint64_t now=axgui_now_us();
+    int fired=0;
+    for(int i=0;i<AXMUI_MAX_TIMERS;i++){
+        struct axmui_timer *t=&app->timers[i];
+        if(!t->used || t->due_us>now) continue;
+        axmui_timer_fn_t cb=t->cb;
+        void *ud=t->userdata;
+        if(t->repeat) t->due_us+=t->interval_us;
+        else t->used=0;
+        if(cb){ cb(ud); fired++; }
+    }
+    return fired;
+}
+static int app_timer_timeout_ms(axmui_app_t *app){
+    uint64_t now=axgui_now_us(), best=0;
+    for(int i=0;i<AXMUI_MAX_TIMERS;i++){
+        struct axmui_timer *t=&app->timers[i];
+        if(!t->used) continue;
+        if(t->due_us<=now) return 0;
+        uint64_t d=t->due_us-now;
+        if(!best || d<best) best=d;
+    }
+    if(!best) return 100;
+    uint64_t ms=(best+999)/1000;
+    if(ms>1000) ms=1000;
+    if(ms==0) ms=1;
+    return (int)ms;
+}
+
+/* Connect to /devices/axw0, create the surfaces and buffers, run the loop. */
 int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *prog){
-    axmui_window_t *win;
     struct axw_display *disp;
     struct axw_registry *reg;
     struct axw_compositor *comp;
@@ -1965,8 +2164,7 @@ int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *prog){
     int fd;
     (void)argc; (void)argv; (void)prog;
     if(!app) return 1;
-    if(!app->win && !axmui_window_create(app,"axmui",WM_WIN_W,WM_WIN_H)) return 1;
-    win=app->win;
+    if(app->nwindows==0 && !axmui_window_create(app,"axmui",WM_WIN_W,WM_WIN_H)) return 1;
 
     fd=axw_connect("/devices/axw0");
     if(fd<0) fd=axw_connect("/Devices/axw0");
@@ -1982,32 +2180,54 @@ int axmui_app_run(axmui_app_t *app, int argc, char **argv, const char *prog){
     shm=axw_registry_bind_shm(reg);
     if(!comp || !shm){ axw_display_destroy(disp); close(fd); return 1; }
 
-    g_axw_win=win;
-    g_axw_prev_btn=0;
-
-    if(axmui_window_attach_axw(win,disp,comp,shm,
-                               win->req_w>=200?win->req_w:WM_WIN_W,
-                               win->req_h>=120?win->req_h:WM_WIN_H)<0){
-        axw_display_destroy(disp);
-        close(fd);
-        return 1;
+    g_axw_app=app;
+    for(int i=0;i<app->nwindows;i++){
+        axmui_window_t *w=app->windows[i];
+        if(!w) continue;
+        w->prev_btn=0;
+        if(!w->surf){
+            if(axmui_window_attach_axw(w,disp,comp,shm,
+                                       w->req_w>=200?w->req_w:WM_WIN_W,
+                                       w->req_h>=120?w->req_h:WM_WIN_H)<0){
+                axw_display_destroy(disp);
+                close(fd);
+                g_axw_app=0;
+                return 1;
+            }
+        }
+        axmui_window_render(w);
     }
-    axmui_window_render(win);
 
-    while(app->running && !win->closed){
+    while(app->running){
+        int open=0;
+        for(int i=0;i<app->nwindows;i++)
+            if(app->windows[i] && !app->windows[i]->closed) open=1;
+        if(!open) break;
         int n=axw_dispatch(disp);
-        if(win->needs_render) axmui_window_render(win);
-        /* dispatch is non-blocking: nap when idle so an app does not spin
-           a CPU; 2 ms keeps input latency low */
-        if(n==0) usleep(2000);
-        else sys_yield();
+        for(int i=0;i<app->nwindows;i++){
+            axmui_window_t *w=app->windows[i];
+            if(w && w->needs_render) axmui_window_render(w);
+        }
+        int fired=app_run_timers(app);
+        if(n==0 && !fired){
+            struct pollfd pfd;
+            pfd.fd=fd;
+            pfd.events=POLLIN;
+            pfd.revents=0;
+            poll(&pfd,1,app_timer_timeout_ms(app));
+        } else sys_yield();
     }
 
-    if(win->surf) axw_surface_destroy(win->surf);
-    if(win->buf) axw_buffer_destroy(win->buf);
-    shm_destroy(win->shmid);
+    for(int i=0;i<app->nwindows;i++){
+        axmui_window_t *w=app->windows[i];
+        if(!w) continue;
+        if(w->surf) axw_surface_destroy(w->surf);
+        if(w->buf) axw_buffer_destroy(w->buf);
+        if(w->shmid>0) shm_destroy(w->shmid);
+        w->surf=0; w->buf=0; w->shmid=0;
+    }
     axw_display_destroy(disp);
     close(fd);
-    g_axw_win=0;
+    g_axw_app=0;
     return 0;
 }

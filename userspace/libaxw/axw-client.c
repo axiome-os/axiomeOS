@@ -499,6 +499,62 @@ int axw_panel_logout(struct axw_surface *s)
     return axw_send_request(s->conn->fd, s->id, AXW_PANEL_LOGOUT, args, 1);
 }
 
+int axw_surface_set_clipboard(struct axw_surface *s, const char *text)
+{
+    if (!s)
+        return -1;
+    size_t len = text ? strlen(text) : 0;
+    if (len > 239)
+        len = 239;
+    size_t off = 0;
+    do {
+        uint32_t args[AXW_MAX_ARGS];
+        int words = 0;
+        size_t chunk = len - off;
+        if (chunk > (size_t)(AXW_MAX_ARGS - 2) * 4u)
+            chunk = (size_t)(AXW_MAX_ARGS - 2) * 4u;
+        args[0] = s->id;
+        args[1] = (uint32_t)off;
+        int nw = (int)((chunk + 3u) / 4u);
+        for (int i = 0; i < nw; i++)
+        {
+            uint32_t w = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                size_t idx = off + (size_t)i * 4u + (size_t)k;
+                if (idx < len)
+                    w |= (uint32_t)(uint8_t)text[idx] << (8 * k);
+            }
+            args[2 + i] = w;
+            words++;
+        }
+        if (axw_send_request(s->conn->fd, s->id,
+                             AXW_SURFACE_SET_CLIPBOARD,
+                             args, 2 + words) < 0)
+            return -1;
+        off += chunk;
+    } while (off < len);
+    return 0;
+}
+
+int axw_surface_get_clipboard(struct axw_surface *s)
+{
+    if (!s)
+        return -1;
+    uint32_t args[1] = { s->id };
+    return axw_send_request(s->conn->fd, s->id,
+                            AXW_SURFACE_GET_CLIPBOARD, args, 1);
+}
+
+int axw_surface_cancel_close(struct axw_surface *s)
+{
+    if (!s)
+        return -1;
+    uint32_t args[1] = { s->id };
+    return axw_send_request(s->conn->fd, s->id,
+                            AXW_SURFACE_CLOSE_CANCEL, args, 1);
+}
+
 int axw_surface_commit(struct axw_surface *s)
 {
     if (!s)

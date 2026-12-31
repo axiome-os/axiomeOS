@@ -64,6 +64,15 @@
 /* Client -> server: panel asks to end the user session (back to login).
    Sent by the panel surface owner (axpanel menu "Log out"). */
 #define AXW_PANEL_LOGOUT               8
+/* Client -> server clipboard requests.  The clipboard is server-owned so
+ * copy/paste works across processes.  SET carries {surface_id, offset,
+ * packed bytes...}; GET carries {surface_id} and is answered with
+ * AXW_SURFACE_CLIPBOARD event chunks. */
+#define AXW_SURFACE_SET_CLIPBOARD      9
+#define AXW_SURFACE_GET_CLIPBOARD      10
+/* Client -> server: keep the window open after a CLOSE request (the app
+ * showed a "save changes?" prompt and the user cancelled). */
+#define AXW_SURFACE_CLOSE_CANCEL       11
 /* Server -> panel-process events (sender = panel surface id). */
 #define AXW_PANEL_TOGGLE_MENU          14
 #define AXW_PANEL_CLOSE_MENU           15
@@ -109,6 +118,12 @@
 #define AXW_KEYBOARD_KEYMAP            16
 #define AXW_KEYBOARD_KEY               17
 #define AXW_KEYBOARD_MODIFIERS         18
+/* Server -> client: the compositor is done reading a committed buffer and
+ * the client may reuse/redraw it.  Args: {surface_id, buffer_id}. */
+#define AXW_SURFACE_RELEASE            19
+/* Server -> client clipboard reply chunk:
+ * args = {surface_id, byte_offset, total_len, packed bytes...}. */
+#define AXW_SURFACE_CLIPBOARD          20
 /* AXW_KEYBOARD_KEY args: {surface_id, keycode, mods | press_flag}.
    Low byte bits mirror AXINPUT_MOD_* (kernel/input_abi.h); bit 8
    (AXW_KEY_FLAG_PRESS) is set for presses, clear for releases. */

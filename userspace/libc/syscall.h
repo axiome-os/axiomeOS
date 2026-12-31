@@ -174,6 +174,9 @@ void shm_destroy(long id);
 int fcntl(int fd, int cmd, int arg);
 long ioctl(int fd, unsigned long request, void *arg);
 
+struct pollfd;
+int poll(struct pollfd *fds, unsigned long nfds, int timeout_ms);
+
 #define AF_INET  2
 #define SOCK_DGRAM  2
 #define SOCK_STREAM 1

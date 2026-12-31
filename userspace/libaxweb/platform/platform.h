@@ -130,6 +130,10 @@ int aw_event_poll(struct aw_event *ev);
    Returns events processed, or -1 on error. */
 int aw_window_dispatch(struct aw_window *win);
 
+/* Wait until the window has input or timeout_ms elapses. Returns the
+   number of ready descriptors (0 on timeout, <0 on error). */
+int aw_window_wait(struct aw_window *win, int timeout_ms);
+
 /* ---- logging --------------------------------------------------------- */
 
 void aw_log(const char *fmt, ...) __attribute__((format (printf, 1, 2)));
