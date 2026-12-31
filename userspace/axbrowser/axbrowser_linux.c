@@ -13,6 +13,7 @@
 #include <SDL2/SDL.h>
 
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 
 #define URLN 512
@@ -41,7 +42,8 @@ struct tab {
     struct axw_dom_document *dom;
     struct axw_layout *layout;
     int scroll;
-    int layout_dirty;   /* 1 = DOM changed, rebuild layout before paint */
+    int need_layout;
+    uint64_t dom_mutation;
 };
 
 static struct tab tabs[TABS];
@@ -60,10 +62,34 @@ static struct axw_js_engine *g_js;
 /* tab lifecycle                                                      */
 /* ------------------------------------------------------------------ */
 
+static void sync_js_tab(void)
+{
+    if (!g_js)
+        return;
+    struct tab *t = (cur >= 0 && cur < ntabs) ? &tabs[cur] : NULL;
+    struct axw_dom_document *next = t ? t->dom : NULL;
+    if (g_js->owns_doc && g_js->doc && g_js->doc != next)
+        axw_dom_document_free(g_js->doc);
+    g_js->owns_doc = 0;
+    g_js->doc = next;
+    g_js->layout = t ? t->layout : NULL;
+    g_js->scroll_y = t ? t->scroll : 0;
+    g_js->view_top = TOP;
+    g_js->view_left = AXWEB_LAYOUT_PAD_X;
+    if (t && t->url[0]) {
+        strncpy(g_js->base_url, t->url, sizeof(g_js->base_url) - 1);
+        g_js->base_url[sizeof(g_js->base_url) - 1] = 0;
+    } else {
+        g_js->base_url[0] = 0;
+    }
+}
+
 static void tab_free(struct tab *t)
 {
     if (!t)
         return;
+    if (g_js && t->dom)
+        axw_js_forget_document(g_js, t->dom);
     if (t->dom)
         ax_html_free(t->dom);
     if (t->layout)
@@ -74,7 +100,10 @@ static void tab_free(struct tab *t)
 
 static int tab_load(struct tab *t)
 {
+    if (t->dom)
+        tab_free(t);
     char body[BODY_CAP];
+    ax_css_reset_rules();
     if (ax_net_fetch(t->url, body, sizeof(body)) != 0) {
         char page[256];
         snprintf(page, sizeof(page),
@@ -96,13 +125,11 @@ static int tab_load(struct tab *t)
         ax_layout_free(t->layout);
     t->layout = layout;
     t->scroll = 0;
-    t->layout_dirty = 0;
+    t->need_layout = 0;
+    t->dom_mutation = axw_dom_mutation_count();
 
+    sync_js_tab();
     if (g_js) {
-        g_js->doc = t->dom;
-        g_js->layout = t->layout;
-        strncpy(g_js->base_url, t->url, sizeof(g_js->base_url) - 1);
-        g_js->base_url[sizeof(g_js->base_url) - 1] = 0;
         axw_js_execute_scripts(g_js, t->dom);
         axw_js_fire_load_event(g_js);
     }
@@ -154,10 +181,13 @@ static void close_tab(int i)
     ntabs--;
     if (cur > i || cur >= ntabs)
         cur--;
+    if (!ntabs)
+        cur = 0;
     typing = 0;
     dirty = 1;
     if (!ntabs)
         running = 0;
+    sync_js_tab();
 }
 
 static void go_back(void)
@@ -223,6 +253,22 @@ static void box_at_rec(struct axw_box *box, int x, int y, struct axw_box **best)
 /* input                                                              */
 /* ------------------------------------------------------------------ */
 
+static void clamp_scroll(struct tab *t)
+{
+    if (!t || !t->layout)
+        return;
+    int view_h = aw_surface_height(aw_window_surface(win)) - TOP;
+    if (view_h < 1)
+        view_h = 1;
+    int max = t->layout->height - view_h;
+    if (max < 0)
+        max = 0;
+    if (t->scroll > max)
+        t->scroll = max;
+    if (t->scroll < 0)
+        t->scroll = 0;
+}
+
 static void click(int x, int y)
 {
     struct tab *t = &tabs[cur];
@@ -234,7 +280,14 @@ static void click(int x, int y)
         if (i < ntabs) {
             if (x - 4 - i * tw > tw - 26)
                 close_tab(i);
-            else { cur = i; typing = 0; dirty = 1; pending = 1; }
+            else {
+                cur = i;
+                typing = 0;
+                dirty = 1;
+                sync_js_tab();
+                if (tabs[cur].url[0] && !tabs[cur].dom)
+                    pending = 1;
+            }
         } else if (x < ntabs * tw + 36) {
             new_tab();
         }
@@ -252,7 +305,8 @@ static void click(int x, int y)
                 const char *href = box_link_href(hit);
                 if (href && href[0] && href[0] != '#') {
                     char next[URLN];
-                    ax_net_join_url(t->url, href, next, sizeof(next));
+                    if (ax_net_join_url(t->url, href, next, sizeof(next)) != 0)
+                        return;
                     navigate(next, 1);
                     return;
                 }
@@ -282,7 +336,6 @@ static void key(SDL_Keycode sym, uint16_t mods)
             snprintf(full, sizeof(full), "%s%s",
                      strstr(addr, "://") ? "" : "http://", addr);
             navigate(full, 1);
-            tab_free(t);
         } else if (sym == SDLK_BACKSPACE) {
             if (n) addr[n - 1] = 0;
             fresh = 0;
@@ -325,10 +378,7 @@ static void key(SDL_Keycode sym, uint16_t mods)
     } else if (sym == SDLK_END) {
         t->scroll = t->layout ? t->layout->height : 0;
     }
-    if (t->layout && t->scroll > t->layout->height)
-        t->scroll = t->layout->height;
-    if (t->scroll < 0)
-        t->scroll = 0;
+    clamp_scroll(t);
 }
 
 /* ------------------------------------------------------------------ */
@@ -414,19 +464,24 @@ static void handle_event(const struct aw_event *ev)
         break;
     case AW_EV_RESIZE: {
         aw_window_resize(win, ev->resize.w, ev->resize.h);
+        for (int i = 0; i < ntabs; i++)
+            tabs[i].need_layout = 1;
         dirty = 1;
-        pending = 1;
         break;
     }
     case AW_EV_BUTTON:
-        if ((ev->button.buttons & 1) && !(prev_btn & 1))
+        if ((ev->button.buttons & 1) && !(prev_btn & 1)) {
             click(ev->button.x, ev->button.y);
+            if (g_js && tabs[cur].dom && ev->button.y >= TOP) {
+                g_js->scroll_y = tabs[cur].scroll;
+                axw_js_dispatch_click(g_js, ev->button.x, ev->button.y);
+            }
+        }
         prev_btn = ev->button.buttons;
-        if (g_js)
-            axw_js_dispatch_click(g_js, ev->button.x, ev->button.y);
         break;
     case AW_EV_SCROLL:
         tabs[cur].scroll -= 48 * ev->scroll.dy;
+        clamp_scroll(&tabs[cur]);
         dirty = 1;
         break;
     case AW_EV_KEY:
@@ -494,67 +549,66 @@ int main(int argc, char **argv)
         platform_linux_cleanup();
         return 1;
     }
-    fprintf(stderr, "DEBUG: window created\n");
     if (!load_fonts()) {
-        fprintf(stderr, "DEBUG: no fonts\n");
         if (font) { axw_font_destroy(font); font = NULL; }
         if (paint) { axw_paint_destroy(paint); paint = NULL; }
         aw_window_destroy(win);
         platform_linux_cleanup();
         return 1;
     }
-    fprintf(stderr, "DEBUG: fonts loaded\n");
 
-    fprintf(stderr, "DEBUG: creating JS engine\n");
     g_js = axw_js_engine_create(win, NULL);
     if (!g_js) {
-        fprintf(stderr, "DEBUG: JS engine failed\n");
         if (font) { axw_font_destroy(font); font = NULL; }
         if (paint) { axw_paint_destroy(paint); paint = NULL; }
         aw_window_destroy(win);
         platform_linux_cleanup();
         return 1;
     }
-    fprintf(stderr, "DEBUG: JS engine created\n");
 
     new_tab();
     const char *start = argc > 1 ? argv[1] : "http://example.com";
-    fprintf(stderr, "DEBUG: navigate to %s\n", start);
     navigate(start, 0);
 
     while (running) {
         axw_js_pump_events(g_js);
         struct aw_event ev;
-        while (aw_event_poll(&ev) == 1)
+        while (running && aw_event_poll(&ev) == 1)
             handle_event(&ev);
         if (!running)
             break;
         if (pending) {
             struct tab *t = &tabs[cur];
-            if (tab_load(t) != 0)
-                pending = 0;
-            else
-                pending = 0;
-            /* Run any <script> tags in the freshly loaded DOM */
-            if (t->dom && g_js)
-                axw_js_execute_scripts(g_js, t->dom);
+            tab_load(t);
+            pending = 0;
             dirty = 1;
         }
-        if (tabs[cur].layout_dirty) {
+        {
             struct tab *t = &tabs[cur];
-            int w = aw_surface_width(aw_window_surface(win));
-            int avail_w = w > 0 ? w : 900;
-            struct axw_layout *layout = ax_layout_build(t->dom, font, avail_w);
-            if (layout) {
-                if (t->layout)
-                    ax_layout_free(t->layout);
-                t->layout = layout;
-                t->scroll = 0;
-                g_js->layout = t->layout;
+            if (t->dom) {
+                uint64_t mc = axw_dom_mutation_count();
+                if (t->need_layout || t->dom_mutation != mc) {
+                    int w = aw_surface_width(aw_window_surface(win));
+                    int avail_w = w > 0 ? w : 900;
+                    struct axw_layout *layout = ax_layout_build(t->dom, font, avail_w);
+                    if (layout) {
+                        if (t->layout)
+                            ax_layout_free(t->layout);
+                        t->layout = layout;
+                        t->need_layout = 0;
+                        clamp_scroll(t);
+                        if (g_js) {
+                            g_js->layout = layout;
+                            g_js->scroll_y = t->scroll;
+                        }
+                        dirty = 1;
+                    }
+                    t->dom_mutation = mc;
+                }
             }
-            tabs[cur].layout_dirty = 0;
-            dirty = 1;
         }
+        if (g_js && tabs[cur].dom)
+            g_js->scroll_y = tabs[cur].scroll;
         if (dirty) {
             present();
             dirty = 0;
@@ -563,6 +617,7 @@ int main(int argc, char **argv)
     }
 
     axw_js_engine_destroy(g_js);
+    g_js = NULL;
     for (int i = 0; i < ntabs; i++)
         tab_free(&tabs[i]);
     unload_fonts();
